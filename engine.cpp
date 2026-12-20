@@ -1916,6 +1916,9 @@ void Engine::applySetting(std::shared_ptr<Setting> newSetting) {
 		for (Keyboard::KeyIterator i = old->m_keyboard.getKeyIterator();
 				*i; ++ i) {
 			Key *key = raw->m_keyboard.searchKey(*(*i));
+			// nothing in the new setting could release this one
+			if (!key && (*i)->m_isPressedOnWin32)
+				generateKeyEvent(*i, false, false);
 			if (key) {
 				key->m_isPressed = (*i)->m_isPressed;
 				key->m_isPressedOnWin32 = (*i)->m_isPressedOnWin32;
@@ -1935,6 +1938,21 @@ void Engine::applySetting(std::shared_ptr<Setting> newSetting) {
 	}
 
 	m_setting.store(std::move(newSetting), std::memory_order_release);
+
+	// The marks of keys the new setting does not have are gone, so the counts
+	// have to be taken again.  Left too high they would never come back to
+	// zero, and resetModifiersIfIdle() would not run again.
+	const bool wasPressed = 0 < m_currentKeyPressCount;
+	m_currentKeyPressCount = 0;
+	m_currentKeyPressCountOnWin32 = 0;
+	for (Keyboard::KeyIterator i = raw->m_keyboard.getKeyIterator(); *i; ++ i) {
+		if ((*i)->m_isPressed)
+			++ m_currentKeyPressCount;
+		if ((*i)->m_isPressedOnWin32)
+			++ m_currentKeyPressCountOnWin32;
+	}
+	if (wasPressed)
+		resetModifiersIfIdle();
 
 	g_hookData->m_correctKanaLockHandling = raw->m_correctKanaLockHandling;
 

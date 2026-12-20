@@ -456,6 +456,45 @@ void dummyShiftLeavesAShiftInUseAlone()
 }
 
 
+/** The marks of the keys held down go over to a new Setting.  Those of a key
+    it does not have are lost, which used to leave the count of them too high
+    for good - and with it resetModifiersIfIdle() out of action. */
+void reloadWithoutTheKeyThatIsHeld()
+{
+	Rig r, other;
+	r.type(BACKSLASH, true);
+	ENGINE_CHECK(r.isDown(RSHIFT), "the right Shift is down for BackSlash");
+	EngineTestAccess::applySetting(&r.m_engine, makeGlobalSetting());
+	ENGINE_CHECK(r.m_input.takeSent() == Sent{ "key 36 up" },
+				 "what the new setting does not have is released");
+	EngineTestAccess::makeGlobalCurrent(&r.m_engine);
+	r.type(BACKSLASH, false);
+
+	EngineTestAccess::applySetting(&r.m_engine, other.m_setting);
+	EngineTestAccess::makeGlobalCurrent(&r.m_engine);
+	r.type(A, true);
+	takeLog(&r.m_log);
+	r.type(A, false);
+	ENGINE_CHECK(r.logged(L"No key is pressed"), "the count is back at zero");
+}
+
+
+/// and those of a key it does have stay
+void reloadWithTheKeyThatIsHeld()
+{
+	Rig r, other;
+	r.type(BACKSLASH, true);
+	EngineTestAccess::applySetting(&r.m_engine, other.m_setting);
+	EngineTestAccess::makeGlobalCurrent(&r.m_engine);
+	ENGINE_CHECK(r.m_input.takeSent().empty() && r.isDown(RSHIFT),
+				 "the key stays down");
+	takeLog(&r.m_log);
+	ENGINE_CHECK(r.type(BACKSLASH, false) == Sent{ "key 36 up" },
+				 "until it is released");
+	ENGINE_CHECK(r.logged(L"No key is pressed"), "which ends it all");
+}
+
+
 } // namespace
 
 
@@ -474,4 +513,6 @@ void runStuckKeyTests()
 	releaseThatCouldNotBeChecked();
 	undefinedKeysAreLogged();
 	dummyShiftLeavesAShiftInUseAlone();
+	reloadWithoutTheKeyThatIsHeld();
+	reloadWithTheKeyThatIsHeld();
 }
