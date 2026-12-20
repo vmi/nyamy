@@ -1,0 +1,349 @@
+//~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// test_stuck_key.cpp
+//
+// Keys the OS is left holding down although nobody holds them: the ones whose
+// press got to the OS without passing through the engine, and the ones whose
+// release the OS threw away.
+
+
+#include "engine_test.h"
+#include "function.h"
+
+
+namespace
+{
+
+
+using KeyState = OsInput::KeyState;
+using Sent = std::vector<std::string>;
+
+const ScanCode A(0x1e, 0);
+const ScanCode CAPS(0x3a, 0);
+const ScanCode LSHIFT(0x2a, 0);
+const ScanCode RSHIFT(0x36, 0);
+const ScanCode E0RSHIFT(0x36, ScanCode::E0);	// the right Shift, to the hook
+const ScanCode LCONTROL(0x1d, 0);
+const ScanCode LALT(0x38, 0);
+const ScanCode LWIN(0x5b, ScanCode::E0);
+
+
+/// an engine with a small keyboard, and an OS that keeps track of its keys
+class Rig
+{
+public:
+	womsgstream m_log;
+	FakeOsInput m_input;
+	Engine m_engine;
+	std::shared_ptr<Setting> m_setting;
+
+	///
+	Rig() : m_log(WM_APP), m_engine(m_log, m_input),
+			m_setting(std::make_shared<Setting>()) {
+		m_input.trackKeys();
+		m_log.setThreshold(LogLevel::Debug);
+
+		ActionFunction af(createFunctionData(L"Default"));
+		Keymap *global = m_setting->m_keymaps.add(
+			Keymap(Keymap::Type_windowOr, L"Global", L"", L"",
+				   m_setting->m_keySeqs.add(KeySeq(L"").add(af)), NULL));
+
+		addKey(L"A", A);
+		addKey(L"Caps", CAPS);
+		addModifier(Modifier::Type_Shift, L"LShift", LSHIFT);
+		addModifier(Modifier::Type_Shift, L"RShift", RSHIFT);
+		addKey(L"E0RShift", E0RSHIFT);
+		addModifier(Modifier::Type_Control, L"LControl", LCONTROL);
+		addModifier(Modifier::Type_Alt, L"LAlt", LALT);
+		addModifier(Modifier::Type_Windows, L"LWin", LWIN);
+
+		// what 109.mayu.rb does about the right Shift, and a common remap
+		substitute(L"E0RShift", L"LShift");
+		substitute(L"Caps", L"LControl");
+		global->addModifier(Modifier::Type_Shift, Keymap::AO_add,
+							Keymap::AM_normal, key(L"E0RShift"));
+		global->addModifier(Modifier::Type_Control, Keymap::AO_add,
+							Keymap::AM_normal, key(L"Caps"));
+		m_setting->m_keymaps.adjustModifier(m_setting->m_keyboard);
+
+		EngineTestAccess::applySetting(&m_engine, m_setting);
+		EngineTestAccess::makeGlobalCurrent(&m_engine);
+		takeLog(&m_log);
+	}
+
+	/// a key event that went through the hook, and what came of it
+	Sent type(const ScanCode &i_scanCode, bool i_isPressed) {
+		EngineTestAccess::handleKeyInput(
+			&m_engine, i_scanCode.m_scan,
+			i_scanCode.m_flags |
+			(i_isPressed ? 0 : KEYBOARD_INPUT_DATA::BREAK));
+		return m_input.takeSent();
+	}
+
+	/// a key press the hook was not called for
+	void pressOutside(const ScanCode &i_scanCode) {
+		m_input.setKeyState(i_scanCode, KeyState::Down);
+	}
+
+	///
+	bool isDown(const ScanCode &i_scanCode) {
+		return m_input.keyState(i_scanCode) == KeyState::Down;
+	}
+
+	/// does the log written since the last call have this in it ?
+	bool logged(const wchar_t *i_text) {
+		return logHas(takeLog(&m_log), i_text);
+	}
+
+	///
+	Key *key(const wchar_t *i_name) {
+		return m_setting->m_keyboard.searchKey(wstringi(i_name));
+	}
+
+private:
+	///
+	void addKey(const wchar_t *i_name, const ScanCode &i_scanCode) {
+		Key key;
+		key.addName(i_name);
+		key.addScanCode(i_scanCode);
+		m_setting->m_keyboard.addKey(key);
+	}
+
+	///
+	void addModifier(Modifier::Type i_type, const wchar_t *i_name,
+					 const ScanCode &i_scanCode) {
+		addKey(i_name, i_scanCode);
+		m_setting->m_keyboard.addModifier(i_type, key(i_name));
+	}
+
+	///
+	void substitute(const wchar_t *i_from, const wchar_t *i_to) {
+		ModifiedKey from(key(i_from)), to(key(i_to));
+		for (int i = Modifier::Type_begin; i != Modifier::Type_end; ++ i) {
+			from.m_modifier.dontcare(static_cast<Modifier::Type>(i));
+			to.m_modifier.dontcare(static_cast<Modifier::Type>(i));
+		}
+		m_setting->m_keyboard.addSubstitute(from, to);
+	}
+};
+
+
+const wchar_t *const OUTSIDE = L"(pressed outside, released)";
+const wchar_t *const RESENT = L"(still down, released again)";
+
+
+/// the engine gets along without any of this when nothing goes wrong
+void nothingExtraInOrdinaryUse()
+{
+	Rig r;
+	ENGINE_CHECK(r.type(LSHIFT, true) == Sent{ "key 2a down" }, "press");
+	ENGINE_CHECK(r.type(A, true) == Sent{ "key 1e down" }, "press another");
+	ENGINE_CHECK(r.type(A, false) == Sent{ "key 1e up" }, "release it");
+	ENGINE_CHECK(r.type(LSHIFT, false) == Sent{ "key 2a up" }, "release");
+	ENGINE_CHECK(r.type(CAPS, true) == Sent{ "key 1d down" }, "remapped");
+	ENGINE_CHECK(r.type(CAPS, false) == Sent{ "key 1d up" }, "and released");
+	const std::wstring log = takeLog(&r.m_log);
+	ENGINE_CHECK(!logHas(log, OUTSIDE) && !logHas(log, RESENT),
+				 "nothing is corrected");
+}
+
+
+///
+void releaseOfAKeyPressedOutside()
+{
+	{
+		Rig r;
+		r.pressOutside(LSHIFT);
+		ENGINE_CHECK(r.type(LSHIFT, false) == Sent{ "key 2a up" },
+					 "the release is sent on");
+		ENGINE_CHECK(!r.isDown(LSHIFT) && r.logged(OUTSIDE),
+					 "and the log tells");
+	}
+	{
+		Rig r;
+		ENGINE_CHECK(r.type(LSHIFT, false).empty(),
+					 "a release the OS does not need is still kept back");
+		ENGINE_CHECK(!r.logged(OUTSIDE), "and nothing is said of it");
+	}
+	{
+		// the hook knows the right Shift by a scan code the OS does not take
+		Rig r;
+		r.pressOutside(RSHIFT);
+		ENGINE_CHECK(r.type(E0RSHIFT, false) == Sent{ "key 36 up" },
+					 "the right Shift is released as itself");
+		ENGINE_CHECK(!r.isDown(RSHIFT), "and is up");
+	}
+	{
+		Rig r;
+		const ScanCode unknown(0x77, 0);
+		r.pressOutside(unknown);
+		ENGINE_CHECK(r.type(unknown, false) == Sent{ "key 77 up" },
+					 "a key no keyboard definition has is released too");
+	}
+}
+
+
+/// a lone Win or Alt would open a menu on its release
+void menusStayClosed()
+{
+	{
+		Rig r;
+		r.pressOutside(LWIN);
+		ENGINE_CHECK(r.type(LWIN, false) ==
+					 (Sent{ "key 1d down", "key 1d up", "key E0-5b up" }),
+					 "Win is released behind a Control");
+		ENGINE_CHECK(!r.isDown(LWIN), "and is up");
+		ENGINE_CHECK(r.type(A, true) == Sent{ "key 1e down" },
+					 "the next key is a plain one");
+	}
+	{
+		Rig r;
+		r.type(LCONTROL, true);
+		r.pressOutside(LALT);
+		ENGINE_CHECK(r.type(LALT, false) ==
+					 (Sent{ "key 2a down", "key 2a up", "key 38 up" }),
+					 "a Control in use is left alone");
+		ENGINE_CHECK(r.isDown(LCONTROL), "and stays down");
+	}
+}
+
+
+/// the key auto-repeats, so the engine does see a press in the end
+void repeatOfAKeyPressedOutside()
+{
+	{
+		Rig r;
+		r.pressOutside(RSHIFT);
+		ENGINE_CHECK(r.type(E0RSHIFT, true) ==
+					 (Sent{ "key 2a down", "key 36 up" }),
+					 "a remapped key does not stay down as itself");
+		ENGINE_CHECK(r.logged(OUTSIDE), "and the log tells");
+		ENGINE_CHECK(r.type(E0RSHIFT, true) == Sent{ "key 2a down" },
+					 "once is enough");
+		ENGINE_CHECK(r.type(E0RSHIFT, false) == Sent{ "key 2a up" },
+					 "the release is an ordinary one");
+		ENGINE_CHECK(!r.isDown(LSHIFT) && !r.isDown(RSHIFT), "nothing is left");
+	}
+	{
+		Rig r;
+		r.pressOutside(LSHIFT);
+		ENGINE_CHECK(r.type(LSHIFT, true) == Sent{ "key 2a down" },
+					 "a key that goes out as itself is simply down");
+		ENGINE_CHECK(r.type(LSHIFT, false) == Sent{ "key 2a up" },
+					 "until it is released");
+	}
+}
+
+
+/// Windows makes up a Shift of its own around the numeric keypad
+void madeUpKeysAreIgnored()
+{
+	Rig r;
+	const ScanCode madeUp(0x22a, 0);
+	r.type(LSHIFT, true);
+	r.pressOutside(madeUp);		// the OS takes it for the left Shift
+	ENGINE_CHECK(r.type(madeUp, false).empty(), "its release is not sent on");
+	ENGINE_CHECK(r.type(madeUp, true).empty(), "nor is its press undone");
+	ENGINE_CHECK(r.isDown(LSHIFT), "the real one stays down");
+}
+
+
+/// the engine holds the key down on behalf of another one
+void keysInUseAreLeftAlone()
+{
+	Rig r;
+	r.type(CAPS, true);
+	ENGINE_CHECK(r.isDown(LCONTROL), "Control is down for Caps");
+	r.type(LCONTROL, false);
+	ENGINE_CHECK(!r.logged(OUTSIDE),
+				 "a Control the engine itself pressed is not from outside");
+}
+
+
+///
+void releaseTheOsThrewAway()
+{
+	{
+		Rig r;
+		r.type(LWIN, true);
+		r.m_input.discardInput(true);
+		r.type(LWIN, false);
+		ENGINE_CHECK(r.isDown(LWIN), "the release is lost");
+		r.m_input.discardInput(false);
+		takeLog(&r.m_log);
+		ENGINE_CHECK(r.type(A, true) ==
+					 (Sent{ "key 1d down", "key 1d up", "key E0-5b up",
+							"key 1e down" }),
+					 "it is made up for before the next key");
+		ENGINE_CHECK(r.logged(RESENT), "and the log tells");
+		ENGINE_CHECK(r.type(A, false) == Sent{ "key 1e up" }, "once");
+	}
+	{
+		Rig r;
+		r.type(LSHIFT, true);
+		r.m_input.discardInput(true);
+		r.type(LSHIFT, false);
+		r.type(A, true);
+		r.type(A, false);
+		r.m_input.discardInput(false);
+		ENGINE_CHECK(r.type(A, true) == (Sent{ "key 2a up", "key 1e down" }),
+					 "it is tried until it gets through");
+	}
+	{
+		Rig r;
+		r.type(LSHIFT, true);
+		r.m_input.discardInput(true);
+		r.type(LSHIFT, false);
+		r.m_input.discardInput(false);
+		ENGINE_CHECK(r.type(LSHIFT, true) == Sent{ "key 2a down" },
+					 "a key pressed again is not released");
+		ENGINE_CHECK(r.type(A, true) == Sent{ "key 1e down" } &&
+					 r.isDown(LSHIFT), "not later either");
+	}
+}
+
+
+/// a release that did arrive is done with, whoever presses the key next
+void deliveredReleaseIsForgotten()
+{
+	Rig r;
+	r.type(LCONTROL, true);
+	r.type(LCONTROL, false);
+	r.pressOutside(LCONTROL);	// another program holds it down, say
+	ENGINE_CHECK(r.type(A, true) == Sent{ "key 1e down" } &&
+				 r.isDown(LCONTROL), "it stays down");
+}
+
+
+/** Away from the desktop the OS answers that nothing is down.  Such an answer
+    must not pass for a release that arrived. */
+void releaseThatCouldNotBeChecked()
+{
+	Rig r;
+	r.type(LSHIFT, true);
+	r.m_input.discardInput(true);
+	r.m_input.hideKeys(true);
+	r.type(LSHIFT, false);
+	r.m_input.takeSent();
+	r.m_input.discardInput(false);
+	r.m_input.hideKeys(false);
+	ENGINE_CHECK(r.isDown(LSHIFT), "the release is lost");
+	ENGINE_CHECK(r.type(A, true) == (Sent{ "key 2a up", "key 1e down" }),
+				 "it is made up for once the OS can be asked");
+}
+
+
+} // namespace
+
+
+void runStuckKeyTests()
+{
+	nothingExtraInOrdinaryUse();
+	releaseOfAKeyPressedOutside();
+	menusStayClosed();
+	repeatOfAKeyPressedOutside();
+	madeUpKeysAreIgnored();
+	keysInUseAreLeftAlone();
+	releaseTheOsThrewAway();
+	deliveredReleaseIsForgotten();
+	releaseThatCouldNotBeChecked();
+}

@@ -99,7 +99,7 @@ static USHORT scanCodeToVKey(const ScanCode &i_sc)
 	case 0x2a:
 		return isE0 ? 0 : VK_LSHIFT;	// E0 0x2a is a fake shift prefix
 	case 0x36:
-		return isE0 ? 0 : VK_RSHIFT;
+		return VK_RSHIFT;
 	case 0x1d:
 		return isE0 ? VK_RCONTROL : VK_LCONTROL;
 	case 0x38:
@@ -196,13 +196,14 @@ Win32Input::Win32Input()
 ///
 bool Win32Input::sendKey(const ScanCode &i_scanCode, bool i_doPress)
 {
+	const ScanCode sc = normalize(i_scanCode);
 	INPUT input = {};
 	input.type = INPUT_KEYBOARD;
-	input.ki.wScan = i_scanCode.m_scan;
+	input.ki.wScan = sc.m_scan;
 	input.ki.dwFlags = KEYEVENTF_SCANCODE;
 	if (!i_doPress)
 		input.ki.dwFlags |= KEYEVENTF_KEYUP;
-	if (i_scanCode.m_flags & ScanCode::E0)
+	if (sc.m_flags & ScanCode::E0)
 		input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
 	return send(&input, 1);
 }
@@ -277,7 +278,7 @@ bool Win32Input::sendWheel(WheelAxis i_axis, int i_delta)
 ///
 OsInput::KeyState Win32Input::keyState(const ScanCode &i_scanCode)
 {
-	return vkeyState(scanCodeToVKey(i_scanCode));
+	return vkeyState(scanCodeToVKey(normalize(i_scanCode)));
 }
 
 

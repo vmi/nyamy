@@ -235,6 +235,22 @@ public:
 		io_engine->generateKeyEvent(io_key, true, false);
 	}
 
+	/// the global keymaps of the active Setting become the current ones
+	static void makeGlobalCurrent(Engine *io_engine) {
+		io_engine->m_currentFocusOfThread = &io_engine->m_globalFocus;
+		io_engine->m_currentKeymap =
+			io_engine->m_globalFocus.m_keymaps.front();
+	}
+
+	/// one key event, as the engine thread takes it off the queue
+	static void handleKeyInput(Engine *io_engine, USHORT i_makeCode,
+							   USHORT i_flags) {
+		Engine::Lock lock(io_engine);
+		KEYBOARD_INPUT_DATA kid = { 0, i_makeCode, i_flags, 0, 0 };
+		io_engine->handleKeyInput(&kid);
+		io_engine->m_inputLogBlock.close();
+	}
+
 	///
 	static void resyncKeyStates(Engine *io_engine, bool i_force) {
 		io_engine->resyncKeyStates(i_force);
@@ -279,6 +295,7 @@ void runStickyNoticeTests();
 void runLogFormatTests();
 void runInputQueueTests();
 void runOsInputTests();
+void runStuckKeyTests();
 
 
 #endif // !_ENGINE_TEST_H

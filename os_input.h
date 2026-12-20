@@ -57,6 +57,15 @@ public:
 	///
 	virtual ~OsInput() = default;
 
+	/** The scan code the OS itself goes by.  They differ for the right Shift
+	    alone: the low level keyboard hook reports it as extended (E0-0x36),
+	    and the OS knows no such key when it is sent or asked about. */
+	static ScanCode normalize(const ScanCode &i_scanCode) {
+		if (i_scanCode.m_scan == 0x36)
+			return ScanCode(0x36, i_scanCode.m_flags & ~ScanCode::E0);
+		return i_scanCode;
+	}
+
 	/// Press or release a key.  Of the flags only E0 counts.
 	virtual bool sendKey(const ScanCode &i_scanCode, bool i_doPress) = 0;
 

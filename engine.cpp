@@ -10,6 +10,7 @@
 #include "mayurc.h"
 #include "windowstool.h"
 
+#include <algorithm>
 #include <iomanip>
 
 #include <process.h>
@@ -383,6 +384,19 @@ static bool isMouseButtonKey(const Key *i_key)
 }
 
 
+/// Is this one of the modifier keys of Windows, as defmod lists them ?
+static bool isBasicModifierKey(Keyboard *i_keyboard, const Key *i_key)
+{
+	for (int i = Modifier::Type_begin; i < Modifier::Type_BASIC; ++ i) {
+		const Keyboard::Mods &mods =
+			i_keyboard->getModifiers(static_cast<Modifier::Type>(i));
+		if (std::find(mods.begin(), mods.end(), i_key) != mods.end())
+			return true;
+	}
+	return false;
+}
+
+
 // generate keyboard event for a key
 void Engine::generateKeyEvent(Key *i_key, bool i_doPress, bool i_isByAssign)
 {
@@ -428,9 +442,18 @@ void Engine::generateKeyEvent(Key *i_key, bool i_doPress, bool i_isByAssign)
 					 isMouseButtonKey(i_key);
 
 		if (doGenerate) {
+			// Only modifiers are worth the check: a stuck one changes every
+			// key after it, and their virtual keys do not depend on the
+			// keyboard layout, so the answer is about the right key.
+			const bool doesConfirm = !i_doPress && !isAlreadyReleased &&
+									 isBasicModifierKey(&s->m_keyboard, i_key);
 			KEYBOARD_INPUT_DATA kid = { 0, 0, 0, 0, 0 };
 			const ScanCode *sc = i_key->getScanCodes();
 			for (size_t i = 0; i < i_key->getScanCodesSize(); ++ i) {
+				if (doesConfirm) {
+					injectRelease(sc[i]);
+					continue;
+				}
 				kid.MakeCode = sc[i].m_scan;
 				kid.Flags = sc[i].m_flags;
 				if (!i_doPress)
@@ -913,6 +936,110 @@ void Engine::resyncKeyStates(bool i_force)
 	}
 	if (dropped)
 		resetModifiersIfIdle();
+}
+
+
+// does this engine itself hold the key down on Win32 ?
+bool Engine::isHeldOnWin32(const ScanCode &i_scanCode) const
+{
+	const ScanCode sc = OsInput::normalize(i_scanCode);
+	auto s = m_setting.load(std::memory_order_relaxed);
+	for (Keyboard::KeyIterator i = s->m_keyboard.getKeyIterator(); *i; ++ i) {
+		const Key *key = *i;
+		if (!key->m_isPressedOnWin32)
+			continue;
+		for (size_t j = 0; j < key->getScanCodesSize(); ++ j)
+			if (OsInput::normalize(key->getScanCodes()[j]) == sc)
+				return true;
+	}
+	return false;
+}
+
+
+// release a key, and remember it unless the OS is seen to follow
+void Engine::injectRelease(const ScanCode &i_scanCode)
+{
+	KEYBOARD_INPUT_DATA kid = { 0, i_scanCode.m_scan, 0, 0, 0 };
+	kid.Flags = (i_scanCode.m_flags & ScanCode::E0E1) |
+				KEYBOARD_INPUT_DATA::BREAK;
+
+	// Being up afterwards is not enough.  Away from its own desktop this
+	// process is told that nothing is down, which is just when the release
+	// gets lost.  Only a key seen to go from down to up is known to be up.
+	const bool wasDown =
+		m_osInput.keyState(i_scanCode) == OsInput::KeyState::Down;
+	injectInput(&kid);
+	if (wasDown && m_osInput.keyState(i_scanCode) == OsInput::KeyState::Up)
+		return;
+
+	if (std::find(m_unconfirmedReleases.begin(), m_unconfirmedReleases.end(),
+				  i_scanCode) == m_unconfirmedReleases.end())
+		m_unconfirmedReleases.push_back(i_scanCode);
+}
+
+
+// release a key the OS holds down although this engine does not
+void Engine::releaseStuckKey(const ScanCode &i_scanCode, const wchar_t *i_note)
+{
+	auto s = m_setting.load(std::memory_order_relaxed);
+	Key scanCode;
+	scanCode.addScanCode(ScanCode(i_scanCode.m_scan,
+								  i_scanCode.m_flags & ScanCode::E0E1));
+	ModifiedKey mkey(s->m_keyboard.searchKey(scanCode));
+	mkey.m_modifier.on(Modifier::Type_Up);
+	mkey.m_modifier.off(Modifier::Type_Down);
+
+	// At Info: it is rare, and whoever looks for the cause of a stuck key
+	// will not have turned on the details beforehand.
+	LogBlock block(m_log, LogLevel::Info);
+	logNote(LogLevel::Info, L"resync");
+
+	// The release of an Alt or a Windows key opens a menu when nothing else
+	// was pressed along with it, so press something: a Control, or a Shift if
+	// a Control is in use.  Not the other way round, because Alt and Shift
+	// together switch the input language.
+	auto isOneOf = [&](Modifier::Type i_type) {
+		const Keyboard::Mods &mods = s->m_keyboard.getModifiers(i_type);
+		return mkey.m_key &&
+			std::find(mods.begin(), mods.end(), mkey.m_key) != mods.end();
+	};
+	if (isOneOf(Modifier::Type_Alt) || isOneOf(Modifier::Type_Windows)) {
+		for (Modifier::Type type : { Modifier::Type_Control,
+									 Modifier::Type_Shift }) {
+			const Keyboard::Mods &mods = s->m_keyboard.getModifiers(type);
+			if (mods.empty() ||
+					std::any_of(mods.begin(), mods.end(), [](const Key *i_key) {
+						return i_key->m_isPressedOnWin32;
+					}))
+				continue;
+			generateKeyEvent(mods.front(), true, false);
+			generateKeyEvent(mods.front(), false, false);
+			break;
+		}
+	}
+
+	injectRelease(i_scanCode);
+	outputToLog(&scanCode, mkey, LogLevel::Info, L"OUT", i_note);
+}
+
+
+// send the releases again that the OS did not follow
+void Engine::resendLostReleases(const ScanCode &i_scanCode, bool i_isPressed)
+{
+	if (m_unconfirmedReleases.empty())
+		return;
+
+	// those that get lost once more are put back by releaseStuckKey()
+	std::vector<ScanCode> releases;
+	releases.swap(m_unconfirmedReleases);
+	for (const ScanCode &sc : releases) {
+		if (i_isPressed &&
+				OsInput::normalize(sc) == OsInput::normalize(i_scanCode))
+			continue;
+		if (m_osInput.keyState(sc) == OsInput::KeyState::Down &&
+				!isHeldOnWin32(sc))
+			releaseStuckKey(sc, L"(still down, released again)");
+	}
 }
 
 
@@ -1420,6 +1547,16 @@ void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
 		return;
 	}
 
+	const ScanCode scanCode(i_kid->MakeCode, i_kid->Flags & ScanCode::E0E1);
+	// Neither the mouse, nor the Shift and Control that Windows makes up
+	// (0x22a around the numeric keypad, 0x21d for AltGr).  Nobody presses
+	// those, and the key they resemble may well be in use.
+	const bool isRealKey =
+		!(i_kid->Flags & KEYBOARD_INPUT_DATA::E1) && i_kid->MakeCode <= 0xff;
+	// before resyncKeyStates(): what that one releases has yet to be checked,
+	// and has to be left for the next key event
+	resendLostReleases(scanCode, !(i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK));
+
 	// drop stale pressed marks before evaluating modifiers so the
 	// first key after returning from a secure desktop or an elevated
 	// foreground window is interpreted with the real modifier state
@@ -1441,6 +1578,22 @@ void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
 	// press the key and update counter
 	bool isPhysicallyPressed
 	= !(m_inputKey.getScanCodes()[0].m_flags & ScanCode::BREAK);
+
+	// The OS can hold a key down that this engine neither pressed nor saw
+	// pressed: the press got there without passing through the hook, which is
+	// not called while an elevated window or a secure desktop is in the
+	// foreground, and is skipped when it is slow to answer.  The hook did
+	// swallow the release, though, so the OS will not see one unless it is
+	// sent from here.  That comes before anything the release sets off, which
+	// is not meant to be modified by the stuck key.
+	const bool isPressedOutside =
+		isRealKey && !(c.m_mkey.m_key && c.m_mkey.m_key->m_isPressed) &&
+		m_osInput.keyState(scanCode) == OsInput::KeyState::Down &&
+		!isHeldOnWin32(scanCode);
+	static const wchar_t pressedOutside[] = L"(pressed outside, released)";
+	if (isPressedOutside && !isPhysicallyPressed)
+		releaseStuckKey(scanCode, pressedOutside);
+
 	if (c.m_mkey.m_key) {
 		if (!c.m_mkey.m_key->m_isPressed && isPhysicallyPressed)
 			++ m_currentKeyPressCount;
@@ -1525,6 +1678,12 @@ void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
 			injectInput(i_kid);
 		}
 	}
+
+	// This press is an auto-repeat of one that got past the hook.  If the key
+	// stands for itself it is down now and this engine's to release, but one
+	// that stands for something else must not stay down as itself.
+	if (isPressedOutside && isPhysicallyPressed && !isHeldOnWin32(scanCode))
+		releaseStuckKey(scanCode, pressedOutside);
 
 	// if counter is zero, reset modifiers and keys on win32
 	resetModifiersIfIdle();
