@@ -14,6 +14,7 @@
 #  define _ENGINE_TEST_H
 
 #  include "engine.h"
+#  include "fake_os_input.h"
 #  include "setting.h"
 #  include <cstdio>
 #  include <memory>
@@ -214,6 +215,54 @@ public:
 		io_engine->funcKeymapPrevPrefix(&param, i_previous);
 	}
 
+	/// send one input event on to the OS
+	static void injectInput(Engine *io_engine, USHORT i_makeCode,
+							USHORT i_flags) {
+		KEYBOARD_INPUT_DATA kid = { 0, i_makeCode, i_flags, 0, 0 };
+		io_engine->injectInput(&kid);
+	}
+
+	/// the state the mouse hook leaves behind once a drag is recognized
+	static void setDragging(Engine *io_engine, const POINT &i_from) {
+		io_engine->m_dragging = true;
+		io_engine->m_msllHookCurrent.pt = i_from;
+	}
+
+	/// the bookkeeping of a key that is held down and was echoed to the OS
+	static void holdKey(Engine *io_engine, Key *io_key) {
+		io_key->m_isPressed = true;
+		++ io_engine->m_currentKeyPressCount;
+		io_engine->generateKeyEvent(io_key, true, false);
+	}
+
+	///
+	static void resyncKeyStates(Engine *io_engine, bool i_force) {
+		io_engine->resyncKeyStates(i_force);
+	}
+
+	///
+	static void funcVK(Engine *io_engine, VKey i_vkey, bool i_isPressed) {
+		FunctionParam param{};
+		param.m_isPressed = i_isPressed;
+		io_engine->funcVK(&param, i_vkey);
+	}
+
+	///
+	static void funcMouseWheel(Engine *io_engine, int i_delta,
+							   bool i_isPressed) {
+		FunctionParam param{};
+		param.m_isPressed = i_isPressed;
+		io_engine->funcMouseWheel(&param, i_delta);
+	}
+
+	///
+	static void funcMouseMove(Engine *io_engine, int i_dx, int i_dy,
+							  bool i_isPressed) {
+		FunctionParam param{};
+		param.m_isPressed = i_isPressed;
+		io_engine->funcMouseMove(&param, i_dx, i_dy);
+	}
+
 private:
 	static Engine::FocusOfThread *findFocus(Engine *io_engine, DWORD i_threadId) {
 		Engine::FocusOfThreads::iterator i =
@@ -229,6 +278,7 @@ void runAdHocKeySeqTests();
 void runStickyNoticeTests();
 void runLogFormatTests();
 void runInputQueueTests();
+void runOsInputTests();
 
 
 #endif // !_ENGINE_TEST_H

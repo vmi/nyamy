@@ -54,7 +54,8 @@ void aNoticeCountsWhatItSuppressed()
 void reportStickyWritesOnceAndOnRecovery()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	StickyNotice notice;
 	takeLog(&log);
 
@@ -82,7 +83,8 @@ void reportStickyWritesOnceAndOnRecovery()
 void reportStickyIsQuietWhenNothingHappened()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	StickyNotice notice;
 	takeLog(&log);
 
@@ -97,7 +99,8 @@ void reportStickyIsQuietWhenNothingHappened()
 void recoveryWithoutSuppressionOmitsTheCount()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	StickyNotice notice;
 
 	EngineTestAccess::reportSticky(&engine, &notice, true, LogLevel::Error,
@@ -120,7 +123,8 @@ void recoveryWithoutSuppressionOmitsTheCount()
 void aConditionThatWasNotWrongEndsQuietly()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	StickyNotice notice;
 
 	EngineTestAccess::reportSticky(&engine, &notice, true, LogLevel::Info,

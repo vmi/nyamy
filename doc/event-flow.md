@@ -54,7 +54,7 @@ flowchart TD
         SY["funcSync() / funcWait()<br>waitWhileUnlocked() で駐機<br>m_mutex を解放して待つ<br>完了 / タイムアウトで続行、<br>シャットダウンで打ち切り"]
     end
 
-    P["injectInput()<br>SendInput() で Windows へ再注入"]
+    P["injectInput()<br>OsInput (Win32Input) の SendInput() で<br>Windows へ再注入"]
     Q([Windows が通常キー入力として処理])
 
     A -->|WH_KEYBOARD_LL| B
@@ -627,7 +627,7 @@ UAC の確認待ち、シェル拡張の不具合、DDE 関連付けの相手が
 | `Engine::generateKeySeqEvents()` | キーシーケンス処理。`m_isAborting` で打ち切る |
 | `Engine::generateKeyboardEvents()` | キーボードイベント生成コア。`m_adhocKeySeq` セット時はキーマップ検索をスキップし Part_all で実行。`m_isAborting` で打ち切る |
 | `Engine::beginGeneratingKeyboardEvents()` | イベント生成エントリ (再帰ガードリセット / prefix 処理 / before_key_down・after_key_up) |
-| `Engine::injectInput()` | SendInput() で Windows へ再注入 |
+| `Engine::injectInput()` | 入力イベントを `OsInput` へ渡して再注入する。E1 の擬似 MakeCode をマウスのボタンとホイールに読み替える |
 | `Engine::resyncKeyStates()` | OS のキー状態と食い違った押下マークを落とす |
 | `Engine::waitWhileUnlocked()` | `m_mutex` を解放して待つ (`&Sync` / `&Wait` 共通)。シャットダウンで中断 |
 | `Engine::keyboardDetour(KBDLLHOOKSTRUCT*)` | フックコールバック → キューイング |
@@ -644,6 +644,18 @@ UAC の確認待ち、シェル拡張の不具合、DDE 関連付けの相手が
 | `Engine::setLockState()` | ロック状態を反映。同上 |
 | `Engine::setShow()` | 最大化/最小化状態を反映。同上 |
 | `Engine::syncNotify()` | sync 通知を受けて `m_eSync` をシグナル |
+
+### os_input.h / win32_input.cpp
+
+`OsInput` は、エンジンから見た OS のキーボードとマウス。`Win32Input` がその実装で、エンジンは `Win32Input` を知らない。
+
+| 関数/メソッド | 役割 |
+|-------------|------|
+| `sendKey()` / `sendVirtualKey()` | キーの押下と解放。後者は `&VK` 用 |
+| `sendButton()` / `sendWheel()` | マウスのボタンとホイール |
+| `keyState()` / `buttonState()` | OS から見て押されているか。照会できないものは `Unknown` |
+| `isInjectionBlocked()` | 注入が UIPI で破棄される状態か ([input-injection.md](input-injection.md) 1 章)。マウスフックのスレッド専用 |
+| `cursorPos()` / `moveCursor()` | カーソル位置の取得と移動 |
 
 ### engine.h
 

@@ -28,7 +28,8 @@ HWND fakeHwnd(uintptr_t i_value)
 void keymapsAreFilledForThreadsRegisteredBeforeTheFirstSetting()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 
 	// the window between installMessageHook() and the scripter's first commit
 	engine.setFocus(fakeHwnd(0x1234), 4242, L"Foo", L"Bar", false);
@@ -51,7 +52,8 @@ void keymapsAreFilledForThreadsRegisteredBeforeTheFirstSetting()
 void keymapsSurviveAReload()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 
 	EngineTestAccess::applySetting(&engine, makeGlobalSetting());
 	engine.setFocus(fakeHwnd(0x1234), 4242, L"Foo", L"Bar", false);
@@ -69,7 +71,8 @@ void keymapsSurviveAReload()
 void activationIsReported()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	takeLog(&log);
 
 	EngineTestAccess::applySetting(&engine, makeGlobalSetting());
@@ -89,7 +92,8 @@ void activationReportsTheThreadsItFilled()
 {
 	womsgstream log(WM_APP);
 	log.setThreshold(LogLevel::Debug);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 
 	engine.setFocus(fakeHwnd(0x1234), 4242, L"Foo", L"Bar", false);
 	engine.setFocus(fakeHwnd(0x5678), 4243, L"Foo", L"Bar", false);
@@ -114,7 +118,8 @@ void activationReportsTheThreadsItFilled()
 void anEmptyGlobalFocusLeavesNoCurrentKeymap()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	takeLog(&log);
 
 	EngineTestAccess::applySetting(&engine, makeUnmatchableSetting());
@@ -135,7 +140,8 @@ void anEmptyGlobalFocusLeavesNoCurrentKeymap()
 void ensureKeymapsHealsAnEmptyList()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	std::shared_ptr<Setting> setting = makeGlobalSetting();
 
 	engine.setFocus(fakeHwnd(0x1234), 4242, L"Foo", L"Bar", false);
@@ -160,7 +166,8 @@ void ensureKeymapsHealsAnEmptyList()
 void ensureKeymapsDoesNothingWithoutASetting()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 
 	engine.setFocus(fakeHwnd(0x1234), 4242, L"Foo", L"Bar", false);
 	ENGINE_CHECK(!EngineTestAccess::ensureKeymaps(&engine, 4242,

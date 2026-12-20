@@ -10,6 +10,7 @@
 #  include "adhoc_keyseq.h"
 #  include "msgstream.h"
 #  include "hook.h"
+#  include "os_input.h"
 #  include <atomic>
 #  include <deque>
 #  include <functional>
@@ -295,6 +296,7 @@ private:
 	// setting
 	HWND m_hwndAssocWindow;			/** associated window (we post
                                                     message to it) */
+	OsInput &m_osInput;				/// keyboard and mouse of the OS
 	std::atomic<std::shared_ptr<Setting>> m_setting;  ///< current setting
 
 	// engine thread state
@@ -326,10 +328,6 @@ private:
 	bool m_dragging;
 	/// E1 scan code of the button that owns the drag, 0 when there is none
 	USHORT m_dragButton;
-	/** Foreground process the UIPI answer below was reached for, and that
-	    answer.  Only the mouse hook thread touches these. */
-	DWORD m_uipiPid;
-	bool m_uipiBlocked;
 	/** Setting::m_dragThreshold scaled to the monitor the drag started on.
 
 	    Resolved when the button goes down rather than per mouse move: the
@@ -475,12 +473,10 @@ private:
 	unsigned int keyboardDetour(KBDLLHOOKSTRUCT *i_kid);
 	///
 	unsigned int mouseDetour(WPARAM i_message, MSLLHOOKSTRUCT *i_mid);
-	/// would UIPI drop the input injected from here ?
-	bool isInjectionBlocked();
-	///
-	unsigned int injectInput(const KEYBOARD_INPUT_DATA *i_kid, const KBDLLHOOKSTRUCT *i_kidRaw);
+	/// hand an input event to the OS; E1 scan codes stand for the mouse
+	void injectInput(const KEYBOARD_INPUT_DATA *i_kid);
 	/// inject an event that bypassed the keymap, updating the pressed state
-	unsigned int injectInputThrough(const KEYBOARD_INPUT_DATA *i_kid, Key *i_key);
+	void injectInputThrough(const KEYBOARD_INPUT_DATA *i_kid, Key *i_key);
 
 private:
 	/// keyboard handler thread
@@ -842,8 +838,8 @@ private:
 #  undef FUNCTION_FRIEND
 
 public:
-	///
-	Engine(womsgstream &i_log);
+	/// i_osInput has to outlive the engine
+	Engine(womsgstream &i_log, OsInput &i_osInput);
 	///
 	~Engine();
 

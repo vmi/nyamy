@@ -343,28 +343,43 @@ Modifier Engine::getCurrentModifiers(Key *i_key, bool i_isPressed)
 }
 
 
-/** Does this key stand for a mouse button ?
+/** The mouse button an E1 scan code stands for.
 
-    mouseDetour() maps the buttons to E1 scan codes 1, 2, 3, 6 and 7; the wheel
-    (4, 5, 8, 9) and the drag pseudo key (0) are not buttons and have no
-    release worth delivering.
+    mouseDetour() maps the buttons to 1, 2, 3, 6 and 7; the wheel (4, 5, 8, 9)
+    and the drag pseudo key (0) are not buttons.
 */
+static bool toMouseButton(USHORT i_makeCode, MouseButton *o_button)
+{
+	switch (i_makeCode) {
+	case 1:
+		*o_button = MouseButton::Left;
+		return true;
+	case 2:
+		*o_button = MouseButton::Right;
+		return true;
+	case 3:
+		*o_button = MouseButton::Middle;
+		return true;
+	case 6:
+		*o_button = MouseButton::X1;
+		return true;
+	case 7:
+		*o_button = MouseButton::X2;
+		return true;
+	}
+	return false;
+}
+
+
+/// Does this key stand for a mouse button ?  Only those have a release worth
+/// delivering; see toMouseButton() for what else the mouse sends.
 static bool isMouseButtonKey(const Key *i_key)
 {
 	if (i_key->getScanCodesSize() != 1)
 		return false;
 	const ScanCode &sc = i_key->getScanCodes()[0];
-	if (!(sc.m_flags & ScanCode::E1))
-		return false;
-	switch (sc.m_scan) {
-	case 1:		// left
-	case 2:		// right
-	case 3:		// middle
-	case 6:		// X1
-	case 7:		// X2
-		return true;
-	}
-	return false;
+	MouseButton button;
+	return (sc.m_flags & ScanCode::E1) && toMouseButton(sc.m_scan, &button);
 }
 
 
@@ -404,7 +419,7 @@ void Engine::generateKeyEvent(Key *i_key, bool i_doPress, bool i_isByAssign)
 		// reached the application without passing through here at all - log
 		// mode injects mouse events raw, and the hook hands them straight back
 		// to the system while nothing this process injects would be delivered
-		// (see isInjectionBlocked()).  Either state can end between a press and
+		// (see mouseDetour()).  Either state can end between a press and
 		// its release, leaving only the release to us.  Dropping the release
 		// then leaves the application holding the button down, which turns a
 		// click on a title bar into a drag that never ends.  A duplicate
@@ -420,7 +435,7 @@ void Engine::generateKeyEvent(Key *i_key, bool i_doPress, bool i_isByAssign)
 				kid.Flags = sc[i].m_flags;
 				if (!i_doPress)
 					kid.Flags |= KEYBOARD_INPUT_DATA::BREAK;
-				injectInput(&kid, NULL);
+				injectInput(&kid);
 			}
 
 			m_lastGeneratedKey = i_doPress ? i_key : NULL;
@@ -747,163 +762,41 @@ void Engine::beginGeneratingKeyboardEvents(
 }
 
 
-/** Convert a screen point for MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK.
-
-    The normalized range covers the whole virtual desktop, so the conversion has
-    to start from its origin: that is negative whenever a secondary monitor sits
-    left of or above the primary one, and leaving it out sent the cursor to the
-    wrong place on such an arrangement.  The range is also inclusive at both
-    ends, hence the division by one less than the extent.
-*/
-static void toVirtualDesktopAbsolute(POINT i_pt, LONG *o_dx, LONG *o_dy)
+// hand an input event to the OS
+void Engine::injectInput(const KEYBOARD_INPUT_DATA *i_kid)
 {
-	int width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-	int height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-	*o_dx = (1 < width)
-			? MulDiv(i_pt.x - GetSystemMetrics(SM_XVIRTUALSCREEN),
-					 65535, width - 1)
-			: 0;
-	*o_dy = (1 < height)
-			? MulDiv(i_pt.y - GetSystemMetrics(SM_YVIRTUALSCREEN),
-					 65535, height - 1)
-			: 0;
-}
+	const bool doPress = !(i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK);
 
-
-unsigned int Engine::injectInput(const KEYBOARD_INPUT_DATA *i_kid, const KBDLLHOOKSTRUCT *i_kidRaw)
-{
-	if (i_kid->Flags & KEYBOARD_INPUT_DATA::E1) {
-		INPUT kid[2];
-		int count = 1;
-
-		kid[0].type = INPUT_MOUSE;
-		kid[0].mi.dx = 0;
-		kid[0].mi.dy = 0;
-		kid[0].mi.time = 0;
-		kid[0].mi.mouseData = 0;
-		kid[0].mi.dwExtraInfo = 0;
-		switch (i_kid->MakeCode) {
-		case 1:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				kid[0].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-			} else {
-				kid[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-			}
-			break;
-		case 2:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				kid[0].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
-			} else {
-				kid[0].mi.dwFlags = MOUSEEVENTF_RIGHTDOWN;
-			}
-			break;
-		case 3:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				kid[0].mi.dwFlags = MOUSEEVENTF_MIDDLEUP;
-			} else {
-				kid[0].mi.dwFlags = MOUSEEVENTF_MIDDLEDOWN;
-			}
-			break;
-		case 4:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				return 1;
-			} else {
-				kid[0].mi.mouseData = WHEEL_DELTA;
-				kid[0].mi.dwFlags = MOUSEEVENTF_WHEEL;
-			}
-			break;
-		case 5:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				return 1;
-			} else {
-				kid[0].mi.mouseData = static_cast<DWORD>(- WHEEL_DELTA);
-				kid[0].mi.dwFlags = MOUSEEVENTF_WHEEL;
-			}
-			break;
-		case 6:
-			kid[0].mi.mouseData = XBUTTON1;
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				kid[0].mi.dwFlags = MOUSEEVENTF_XUP;
-			} else {
-				kid[0].mi.dwFlags = MOUSEEVENTF_XDOWN;
-			}
-			break;
-		case 7:
-			kid[0].mi.mouseData = XBUTTON2;
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				kid[0].mi.dwFlags = MOUSEEVENTF_XUP;
-			} else {
-				kid[0].mi.dwFlags = MOUSEEVENTF_XDOWN;
-			}
-			break;
-		case 8:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				return 1;
-			} else {
-				kid[0].mi.mouseData = WHEEL_DELTA;
-				kid[0].mi.dwFlags = MOUSEEVENTF_HWHEEL;
-			}
-			break;
-		case 9:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				return 1;
-			} else {
-				kid[0].mi.mouseData = static_cast<DWORD>(- WHEEL_DELTA);
-				kid[0].mi.dwFlags = MOUSEEVENTF_HWHEEL;
-			}
-			break;
-		default:
-			return 1;
-			break;
-		}
-		if (!(i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) &&
-			i_kid->MakeCode != 4 && i_kid->MakeCode != 5 &&
-			i_kid->MakeCode != 8 && i_kid->MakeCode != 9) {
-			HWND hwnd;
-			POINT pt;
-
-			if (GetCursorPos(&pt) && (hwnd = WindowFromPoint(pt))) {
-				wchar_t className[GANA_MAX_ATOM_LENGTH];
-				if (GetClassName(hwnd, className, NUMBER_OF(className))) {
-					if (_wcsicmp(className, L"ConsoleWindowClass") == 0) {
-						SetForegroundWindow(hwnd);
-					}
-				}
-			}
-			if (m_dragging) {
-				toVirtualDesktopAbsolute(m_msllHookCurrent.pt,
-										 &kid[0].mi.dx, &kid[0].mi.dy);
-				kid[0].mi.dwFlags |= MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-
-				kid[1].type = INPUT_MOUSE;
-				toVirtualDesktopAbsolute(pt, &kid[1].mi.dx, &kid[1].mi.dy);
-				kid[1].mi.time = 0;
-				kid[1].mi.mouseData = 0;
-				kid[1].mi.dwExtraInfo = 0;
-				kid[1].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-
-				count = 2;
-			}
-		}
-		SendInput(count, &kid[0], sizeof(kid[0]));
-	} else {
-		INPUT kid;
-
-		kid.type = INPUT_KEYBOARD;
-		kid.ki.wVk = 0;
-		kid.ki.wScan = i_kid->MakeCode;
-		kid.ki.dwFlags = KEYEVENTF_SCANCODE;
-		kid.ki.time = i_kidRaw ? i_kidRaw->time : 0;
-		kid.ki.dwExtraInfo = i_kidRaw ? i_kidRaw->dwExtraInfo : 0;
-		if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-			kid.ki.dwFlags |= KEYEVENTF_KEYUP;
-		}
-		if (i_kid->Flags & KEYBOARD_INPUT_DATA::E0) {
-			kid.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
-		}
-		SendInput(1, &kid, sizeof(kid));
+	if (!(i_kid->Flags & KEYBOARD_INPUT_DATA::E1)) {
+		m_osInput.sendKey(ScanCode(i_kid->MakeCode, i_kid->Flags), doPress);
+		return;
 	}
-	return 1;
+
+	MouseButton button;
+	if (toMouseButton(i_kid->MakeCode, &button)) {
+		m_osInput.sendButton(button, doPress, (doPress && m_dragging)
+							 ? &m_msllHookCurrent.pt : NULL);
+		return;
+	}
+
+	// the wheel turns on the press; its release, like the drag pseudo key,
+	// means nothing to the OS
+	if (!doPress)
+		return;
+	switch (i_kid->MakeCode) {
+	case 4:
+		m_osInput.sendWheel(WheelAxis::Vertical, OsInput::WHEEL_NOTCH);
+		break;
+	case 5:
+		m_osInput.sendWheel(WheelAxis::Vertical, - OsInput::WHEEL_NOTCH);
+		break;
+	case 8:
+		m_osInput.sendWheel(WheelAxis::Horizontal, OsInput::WHEEL_NOTCH);
+		break;
+	case 9:
+		m_osInput.sendWheel(WheelAxis::Horizontal, - OsInput::WHEEL_NOTCH);
+		break;
+	}
 }
 
 
@@ -917,8 +810,7 @@ unsigned int Engine::injectInput(const KEYBOARD_INPUT_DATA *i_kid, const KBDLLHO
     raw, the release arrives through the normal path, and without this it would
     be dropped as a release of a button this engine never saw pressed.
 */
-unsigned int Engine::injectInputThrough(const KEYBOARD_INPUT_DATA *i_kid,
-										Key *i_key)
+void Engine::injectInputThrough(const KEYBOARD_INPUT_DATA *i_kid, Key *i_key)
 {
 	if (i_key) {
 		bool doPress = !(i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK);
@@ -930,7 +822,7 @@ unsigned int Engine::injectInputThrough(const KEYBOARD_INPUT_DATA *i_kid,
 		}
 		i_key->m_isPressedOnWin32 = doPress;
 	}
-	return injectInput(i_kid, NULL);
+	injectInput(i_kid);
 }
 
 
@@ -967,57 +859,9 @@ void Engine::resetModifiersIfIdle()
 }
 
 
-// convert a single scan code to a virtual key code for GetAsyncKeyState.
-// returns 0 if the scan code has no reliable VK mapping.
-static USHORT scanCodeToVKey(const ScanCode &i_sc)
-{
-	if (i_sc.m_flags & ScanCode::E1) {
-		// mouse buttons, as numbered by mouseDetour().  The wheel (4, 5, 8, 9)
-		// and the drag pseudo key (0) hold nothing to verify.
-		switch (i_sc.m_scan) {
-		case 1:
-		case 2:
-			// With the buttons swapped, the hook, SendInput() and
-			// GetAsyncKeyState() do not agree on which virtual key stands for
-			// which button.  Guessing wrong would release a button that is
-			// really held, so leave these two unverified in that case.
-			if (GetSystemMetrics(SM_SWAPBUTTON))
-				return 0;
-			return (i_sc.m_scan == 1) ? VK_LBUTTON : VK_RBUTTON;
-		case 3:
-			return VK_MBUTTON;
-		case 6:
-			return VK_XBUTTON1;
-		case 7:
-			return VK_XBUTTON2;
-		}
-		return 0;
-	}
-	bool isE0 = !!(i_sc.m_flags & ScanCode::E0);
-	// fixed table for modifier keys; MAPVK_VSC_TO_VK_EX support for
-	// E0-prefixed scan codes varies between Windows versions
-	switch (i_sc.m_scan) {
-	case 0x2a:
-		return isE0 ? 0 : VK_LSHIFT;	// E0 0x2a is a fake shift prefix
-	case 0x36:
-		return isE0 ? 0 : VK_RSHIFT;
-	case 0x1d:
-		return isE0 ? VK_RCONTROL : VK_LCONTROL;
-	case 0x38:
-		return isE0 ? VK_RMENU : VK_LMENU;
-	case 0x5b:
-		return isE0 ? VK_LWIN : 0;
-	case 0x5c:
-		return isE0 ? VK_RWIN : 0;
-	}
-	UINT scan = i_sc.m_scan | (isE0 ? 0xe000 : 0);
-	return static_cast<USHORT>(MapVirtualKey(scan, MAPVK_VSC_TO_VK_EX));
-}
-
-
 // drop pressed-key marks that no longer match the OS key state.
 // The low-level hook consumes physical events and re-injects them, so
-// GetAsyncKeyState() mirrors what this engine has output: a key marked
+// the key state of the OS mirrors what this engine has output: a key marked
 // m_isPressedOnWin32 but reported up by the OS means its release
 // bypassed the hook (secure desktop, elevated foreground window).
 // Keys the engine did not echo (true modifiers, substituted keys) are
@@ -1041,12 +885,18 @@ void Engine::resyncKeyStates(bool i_force)
 		Key *key = *i;
 		if (!key->m_isPressed)
 			continue;
-		USHORT vkey = 0;
-		if (key->m_isPressedOnWin32 && key->getScanCodesSize() == 1)
-			vkey = scanCodeToVKey(key->getScanCodes()[0]);
-		bool stale = vkey
-					 ? !(GetAsyncKeyState(vkey) & 0x8000)
-					 : i_force;
+		OsInput::KeyState state = OsInput::KeyState::Unknown;
+		if (key->m_isPressedOnWin32 && key->getScanCodesSize() == 1) {
+			const ScanCode &sc = key->getScanCodes()[0];
+			MouseButton button;
+			if (!(sc.m_flags & ScanCode::E1))
+				state = m_osInput.keyState(sc);
+			else if (toMouseButton(sc.m_scan, &button))
+				state = m_osInput.buttonState(button);
+		}
+		bool stale = (state == OsInput::KeyState::Unknown)
+					 ? i_force
+					 : (state == OsInput::KeyState::Up);
 		if (stale) {
 			if (m_log.wouldLog(LogLevel::Debug)) {
 				if (!dropped)
@@ -1194,92 +1044,6 @@ static inline unsigned buttonBit(USHORT i_makeCode)
 }
 
 
-/// integrity level of a token, as the RID of its mandatory label
-static bool tokenIntegrityLevel(HANDLE i_token, DWORD *o_level)
-{
-	BYTE buf[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
-	DWORD size = 0;
-	if (!GetTokenInformation(i_token, TokenIntegrityLevel, buf, sizeof(buf),
-							 &size))
-		return false;
-	TOKEN_MANDATORY_LABEL *label =
-		reinterpret_cast<TOKEN_MANDATORY_LABEL *>(buf);
-	UCHAR *count = GetSidSubAuthorityCount(label->Label.Sid);
-	if (!count || !*count)
-		return false;
-	*o_level = *GetSidSubAuthority(label->Label.Sid, *count - 1);
-	return true;
-}
-
-
-/// integrity level of this process; queried once
-static DWORD ownIntegrityLevel()
-{
-	static const DWORD level = [] {
-		DWORD l = SECURITY_MANDATORY_MEDIUM_RID;
-		HANDLE token = NULL;
-		if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-			tokenIntegrityLevel(token, &l);
-			CloseHandle(token);
-		}
-		return l;
-	}();
-	return level;
-}
-
-
-/** Can this process inject input into that one ?
-
-    UIPI allows injection only into processes at this one's integrity level or
-    below.  A process whose token cannot even be opened is taken to be out of
-    reach: answering "no" costs a remap that does not happen, answering "yes"
-    wrongly costs the event itself.
-*/
-static bool canInjectInto(DWORD i_pid)
-{
-	HANDLE process =
-		OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, i_pid);
-	if (!process)
-		return false;
-	HANDLE token = NULL;
-	DWORD level = 0;
-	bool ok = !!OpenProcessToken(process, TOKEN_QUERY, &token);
-	if (ok) {
-		ok = tokenIntegrityLevel(token, &level);
-		CloseHandle(token);
-	}
-	CloseHandle(process);
-	return ok && level <= ownIntegrityLevel();
-}
-
-
-/** Would UIPI drop the input this engine injects ?
-
-    SendInput() from this process is discarded while the foreground window
-    belongs to a process at a higher integrity level, and it is discarded
-    whole: the window the click is aimed at makes no difference.  The low
-    level mouse hook is still called for clicks aimed at ordinary windows -
-    only clicks aimed at the elevated window itself bypass it - so an event
-    swallowed here in that state would simply vanish, and the mouse would stay
-    useless everywhere but inside the elevated window until it is closed.
-
-    The answer is cached against the foreground process, so the token query
-    runs once per foreground process rather than once per click.  Only the
-    mouse hook thread reaches this, hence no locking.
-*/
-bool Engine::isInjectionBlocked()
-{
-	DWORD pid = 0;
-	if (HWND foreground = GetForegroundWindow())
-		GetWindowThreadProcessId(foreground, &pid);
-	if (pid != m_uipiPid) {
-		m_uipiPid = pid;
-		m_uipiBlocked = pid && !canInjectInto(pid);
-	}
-	return m_uipiBlocked;
-}
-
-
 // queue the release of the drag pseudo key.  The caller holds m_queueMutex.
 void Engine::endDrag()
 {
@@ -1384,8 +1148,8 @@ unsigned int Engine::mouseDetour(WPARAM i_message, MSLLHOOKSTRUCT *i_mid)
 			case MouseHookType_Wheel:
 				// For this type, g_hookData->m_mouseHookParam means
 				// translate rate mouse move to wheel.
-				mouse_event(MOUSEEVENTF_WHEEL, 0, 0,
-							g_hookData->m_mouseHookParam * dy, 0);
+				m_osInput.sendWheel(WheelAxis::Vertical,
+									g_hookData->m_mouseHookParam * dy);
 				return 1;
 				break;
 			case MouseHookType_WindowMove: {
@@ -1442,11 +1206,14 @@ unsigned int Engine::mouseDetour(WPARAM i_message, MSLLHOOKSTRUCT *i_mid)
 		// when the log is busiest.
 
 		// Hand the event back to the system rather than swallow one this
-		// engine cannot re-inject; see isInjectionBlocked().  The mouse
-		// features are inactive while an elevated window is in the
-		// foreground, which is the limitation the manual already describes,
-		// instead of the mouse going dead.
-		if (isInjectionBlocked())
+		// engine cannot re-inject.  While an elevated window is in the
+		// foreground this hook is still called for clicks aimed at ordinary
+		// windows - only those aimed at the elevated window itself bypass it -
+		// so an event swallowed here would simply vanish, and the mouse would
+		// stay useless everywhere but inside that window until it is closed.
+		// The mouse features are inactive for as long, which is the
+		// limitation the manual already describes.
+		if (m_osInput.isInjectionBlocked())
 			return 0;
 
 		WaitForSingleObject(m_queueMutex, INFINITE);
@@ -1622,10 +1389,10 @@ void Engine::keyboardHandler()
 				outputInputToLog(&key2, ModifiedKey(), LogLevel::Info);
 				if (kid.Flags & KEYBOARD_INPUT_DATA::E1) {
 					// through mouse event even if log mode
-					injectInput(&kid, NULL);
+					injectInput(&kid);
 				}
 			} else {
-				injectInput(&kid, NULL);
+				injectInput(&kid);
 			}
 			updateLastPressedKey(NULL);
 			continue;
@@ -1642,7 +1409,7 @@ void Engine::keyboardHandler()
 
 		if (!m_currentFocusOfThread ||
 				!m_currentKeymap) {
-			injectInput(&kid, NULL);
+			injectInput(&kid);
 			updateLastPressedKey(NULL);
 			continue;
 		}
@@ -1749,7 +1516,7 @@ void Engine::keyboardHandler()
 			// undefined key
 			if (kid.Flags & KEYBOARD_INPUT_DATA::E1) {
 				// through mouse event even if undefined for fail safe
-				injectInput(&kid, NULL);
+				injectInput(&kid);
 			}
 		}
 
@@ -1762,15 +1529,14 @@ void Engine::keyboardHandler()
 }
 
 
-Engine::Engine(womsgstream &i_log)
+Engine::Engine(womsgstream &i_log, OsInput &i_osInput)
 		: m_mutexDepth(0),
 		m_hwndAssocWindow(NULL),
+		m_osInput(i_osInput),
 		m_setting(std::shared_ptr<Setting>{}),
 		m_buttonsPressed(0),
 		m_dragging(false),
 		m_dragButton(0),
-		m_uipiPid(0),
-		m_uipiBlocked(false),
 		m_keyboardHandler(installKeyboardHook, Engine::keyboardDetour),
 		m_mouseHandler(installMouseHook, Engine::mouseDetour),
 		m_isStopping(false),
@@ -1824,8 +1590,6 @@ Engine::Engine(womsgstream &i_log)
 								 PIPE_TYPE_BYTE, 1,
 								 0, 0, 0, NULL);
 	StrExprArg::setEngine(this);
-	// prime the one-time query so that the mouse hook never runs it
-	ownIntegrityLevel();
 
 	m_msllHookCurrent.pt.x = 0;
 	m_msllHookCurrent.pt.y = 0;

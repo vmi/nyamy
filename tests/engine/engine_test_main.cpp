@@ -83,6 +83,7 @@ int main()
 	runStickyNoticeTests();
 	runLogFormatTests();
 	runInputQueueTests();
+	runOsInputTests();
 
 	if (g_engineTestFailures == 0) {
 		printf("\nALL PASSED (%d checks)\n", engineTestCount());

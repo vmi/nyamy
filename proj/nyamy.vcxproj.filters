@@ -81,6 +81,9 @@
     <ClCompile Include="..\vkeytable.cpp">
       <Filter>ソース ファイル</Filter>
     </ClCompile>
+    <ClCompile Include="..\win32_input.cpp">
+      <Filter>ソース ファイル</Filter>
+    </ClCompile>
     <ClCompile Include="..\windowstool.cpp">
       <Filter>ソース ファイル</Filter>
     </ClCompile>
@@ -191,7 +194,13 @@
     <ClInclude Include="..\vkeytable.h">
       <Filter>ヘッダー ファイル</Filter>
     </ClInclude>
+    <ClInclude Include="..\win32_input.h">
+      <Filter>ヘッダー ファイル</Filter>
+    </ClInclude>
     <ClInclude Include="..\windowstool.h">
+      <Filter>ヘッダー ファイル</Filter>
+    </ClInclude>
+    <ClInclude Include="..\os_input.h">
       <Filter>ヘッダー ファイル</Filter>
     </ClInclude>
     <ClInclude Include="..\pipe_streambuf.h">
