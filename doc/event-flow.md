@@ -628,11 +628,14 @@ UAC の確認待ち、シェル拡張の不具合、DDE 関連付けの相手が
 | `Engine::generateKeyboardEvents()` | キーボードイベント生成コア。`m_adhocKeySeq` セット時はキーマップ検索をスキップし Part_all で実行。`m_isAborting` で打ち切る |
 | `Engine::beginGeneratingKeyboardEvents()` | イベント生成エントリ (再帰ガードリセット / prefix 処理 / before_key_down・after_key_up) |
 | `Engine::injectInput()` | 入力イベントを `OsInput` へ渡して再注入する。E1 の擬似 MakeCode をマウスのボタンとホイールに読み替える |
-| `Engine::resyncKeyStates()` | OS のキー状態と食い違った押下マークを落とす |
+| `Engine::resyncKeyStates()` | OS のキー状態と食い違った押下マークを落とす (エンジンは押下・OS は解放) |
+| `Engine::releaseStuckKey()` | 逆向きの食い違い (エンジンは解放・OS は押下) を直す。`handleKeyInput()` が、押下がフックを通らなかったキーに対して呼ぶ |
+| `Engine::injectRelease()` / `resendLostReleases()` | 修飾キーの解放を注入し、OS が従ったのを確認できなければ、次のキーイベントの前に送り直す |
 | `Engine::waitWhileUnlocked()` | `m_mutex` を解放して待つ (`&Sync` / `&Wait` 共通)。シャットダウンで中断 |
 | `Engine::keyboardDetour(KBDLLHOOKSTRUCT*)` | フックコールバック → キューイング |
 | `Engine::mouseDetour(WPARAM, MSLLHOOKSTRUCT*)` | マウスコールバック → 擬似キー変換 |
 | `Engine::keyboardHandler()` | キュー処理メインループ (専用スレッド) |
+| `Engine::handleKeyInput()` | キーイベント 1 件分の処理 (キーの検索からイベント生成まで) |
 | `Engine::start()` | スレッド起動・`m_eShutdown` / `m_isAborting` をリセット |
 | `Engine::signalStop()` | InputHandler 停止 + `m_eShutdown` / `m_isStopping` をシグナル |
 | `Engine::cleanupAfterStop()` | 入力キューとハンドルを解体 (全プロデューサ停止確認後) |
