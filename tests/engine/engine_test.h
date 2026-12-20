@@ -251,6 +251,13 @@ public:
 		io_engine->m_inputLogBlock.close();
 	}
 
+	/// one event, as Windows hands it to the low level keyboard hook
+	static void hookKey(Engine *io_engine, DWORD i_vkey, DWORD i_scanCode,
+						DWORD i_flags) {
+		KBDLLHOOKSTRUCT kid = { i_vkey, i_scanCode, i_flags, 0, 0 };
+		io_engine->keyboardDetour(&kid);
+	}
+
 	///
 	static void resyncKeyStates(Engine *io_engine, bool i_force) {
 		io_engine->resyncKeyStates(i_force);

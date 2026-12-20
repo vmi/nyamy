@@ -305,11 +305,34 @@ void itemsArrivingTogetherAreAllTaken()
 				 "and no key event is made up in between");
 }
 
+
+
+/** The hook reports NumLock as extended (E0-0x45), while the keyboard
+    definitions and the OS itself, when it is sent the key, go by 0x45. */
+void numLockGoesByItsOwnScanCode()
+{
+	womsgstream log(WM_APP);
+	FakeOsInput input;
+	Engine engine(log, input);
+	engine.enableLogMode();
+	std::shared_ptr<Setting> token = std::make_shared<Setting>();
+	RunningEngine running(&engine);
+	EngineTestAccess::hookKey(&engine, VK_NUMLOCK, 0x45, LLKHF_EXTENDED);
+	EngineTestAccess::hookKey(&engine, VK_RETURN, 0x1c, LLKHF_EXTENDED);
+	// one item behind them, to know when the engine thread is past them
+	engine.scheduleAdHocKeySeq(makeItem(token));
+	ENGINE_CHECK(waitDrained(token), "the key events are taken");
+	const std::wstring text = takeLog(&log);
+	ENGINE_CHECK(logHas(text, L"IN 0x45"), "NumLock is not extended");
+	ENGINE_CHECK(logHas(text, L"IN E0-0x1c"), "other keys stay as they are");
+}
+
 } // namespace
 
 
 void runInputQueueTests()
 {
+	numLockGoesByItsOwnScanCode();
 	theQueueIsLeftAloneWhileLocked();
 	aWakeUpWithNothingQueuedMakesNoKeyEvent();
 	theLockIsFreeWhileTheEngineWaits();

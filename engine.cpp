@@ -1134,7 +1134,12 @@ unsigned int Engine::keyboardDetour(KBDLLHOOKSTRUCT *i_kid)
 		if (i_kid->flags & LLKHF_UP) {
 			kid.Flags |= KEYBOARD_INPUT_DATA::BREAK;
 		}
-		if (i_kid->flags & LLKHF_EXTENDED) {
+		// NumLock comes as extended (E0-0x45), but that is only how this hook
+		// puts it.  The key sends 0x45, the keyboard definitions say 0x45, and
+		// SendInput() does not know E0-0x45 for a key at all.
+		const bool isNumLock =
+			i_kid->vkCode == VK_NUMLOCK && i_kid->scanCode == 0x45;
+		if ((i_kid->flags & LLKHF_EXTENDED) && !isNumLock) {
 			kid.Flags |= KEYBOARD_INPUT_DATA::E0;
 		}
 		kid.Reserved = 0;
