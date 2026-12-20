@@ -36,6 +36,13 @@ public:
 		m_keyStates[keyOf(i_scanCode)] = i_state;
 	}
 
+	/// what keyState() answers when it is asked with this virtual key, ahead
+	/// of anything it knows by the scan code
+	void setVKeyState(BYTE i_vkey, KeyState i_state) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_vkeyStates[i_vkey] = i_state;
+	}
+
 	/// From here on the keys sent are kept track of, the way the OS does: they
 	/// change what keyState() answers, and a key never mentioned is Up.
 	void trackKeys() {
@@ -109,11 +116,14 @@ public:
 		return record(s.str());
 	}
 
-	KeyState keyState(const ScanCode &i_scanCode) override {
+	KeyState keyState(const ScanCode &i_scanCode, BYTE i_vkey = 0) override {
 		std::lock_guard<std::mutex> lock(m_mutex);
+		auto v = m_vkeyStates.find(i_vkey);
 		auto i = m_keyStates.find(keyOf(i_scanCode));
 		if (m_isHiding)
 			return KeyState::Up;
+		if (v != m_vkeyStates.end())
+			return v->second;
 		if (i != m_keyStates.end())
 			return i->second;
 		return m_isTracking ? KeyState::Up : KeyState::Unknown;
@@ -165,6 +175,7 @@ private:
 	std::mutex m_mutex;				/// guards everything below
 	std::vector<std::string> m_sent;		///
 	std::map<KeyId, KeyState> m_keyStates;	///
+	std::map<BYTE, KeyState> m_vkeyStates;
 	std::map<MouseButton, KeyState> m_buttonStates;	///
 	POINT m_cursor = {};			///
 	bool m_isTracking = false;		///

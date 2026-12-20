@@ -327,11 +327,28 @@ void numLockGoesByItsOwnScanCode()
 	ENGINE_CHECK(logHas(text, L"IN E0-0x1c"), "other keys stay as they are");
 }
 
+
+/// only the hook learns which virtual key the OS takes a key for
+void theVirtualKeyGoesAlong()
+{
+	womsgstream log(WM_APP);
+	FakeOsInput input;
+	Engine engine(log, input);
+	engine.enableLogMode();
+	RunningEngine running(&engine);
+	lockQueue(&engine, "the queue can be locked");
+	EngineTestAccess::hookKey(&engine, VK_OEM_5, 0x7d, 0);
+	ENGINE_CHECK(EngineTestAccess::lastQueuedVKey(&engine) == VK_OEM_5,
+				 "the event has it");
+	unlockQueue(&engine);
+}
+
 } // namespace
 
 
 void runInputQueueTests()
 {
+	theVirtualKeyGoesAlong();
 	numLockGoesByItsOwnScanCode();
 	theQueueIsLeftAloneWhileLocked();
 	aWakeUpWithNothingQueuedMakesNoKeyEvent();

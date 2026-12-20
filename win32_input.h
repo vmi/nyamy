@@ -21,7 +21,7 @@ public:
 	bool sendButton(MouseButton i_button, bool i_doPress,
 					const POINT *i_dragFrom) override;
 	bool sendWheel(WheelAxis i_axis, int i_delta) override;
-	KeyState keyState(const ScanCode &i_scanCode) override;
+	KeyState keyState(const ScanCode &i_scanCode, BYTE i_vkey = 0) override;
 	KeyState buttonState(MouseButton i_button) override;
 	bool isInjectionBlocked() override;
 	bool cursorPos(POINT *o_pt) override;

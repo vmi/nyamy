@@ -925,7 +925,7 @@ void Engine::resyncKeyStates(bool i_force)
 			const ScanCode &sc = key->getScanCodes()[0];
 			MouseButton button;
 			if (!(sc.m_flags & ScanCode::E1))
-				state = m_osInput.keyState(sc);
+				state = m_osInput.keyState(sc, key->m_vkey);
 			else if (toMouseButton(sc.m_scan, &button))
 				state = m_osInput.buttonState(button);
 		}
@@ -1154,7 +1154,8 @@ unsigned int Engine::keyboardDetour(KBDLLHOOKSTRUCT *i_kid)
 		if ((i_kid->flags & LLKHF_EXTENDED) && !isNumLock) {
 			kid.Flags |= KEYBOARD_INPUT_DATA::E0;
 		}
-		kid.Reserved = 0;
+		// the OS keeps the state of this key under the virtual key
+		kid.Reserved = static_cast<USHORT>(i_kid->vkCode);
 		kid.ExtraInformation = 0;
 
 		// An NLS key delivers a make but never a break: the keyboard layout
@@ -1565,6 +1566,7 @@ void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
 	}
 
 	const ScanCode scanCode(i_kid->MakeCode, i_kid->Flags & ScanCode::E0E1);
+	const BYTE vkey = static_cast<BYTE>(i_kid->Reserved);
 	// Neither the mouse, nor the Shift and Control that Windows makes up
 	// (0x22a around the numeric keypad, 0x21d for AltGr).  Nobody presses
 	// those, and the key they resemble may well be in use.  Nor an NLS key:
@@ -1612,7 +1614,7 @@ void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
 	// sets off, which is not meant to be modified by the stuck key.
 	const bool isPressedOutside =
 		isVerifiable &&
-		m_osInput.keyState(scanCode) == OsInput::KeyState::Down &&
+		m_osInput.keyState(scanCode, vkey) == OsInput::KeyState::Down &&
 		!isHeldOnWin32(scanCode);
 	static const wchar_t pressedOutside[] = L"(pressed outside, released)";
 	if (isPressedOutside && !isPhysicallyPressed)
@@ -1624,6 +1626,8 @@ void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
 		else if (c.m_mkey.m_key->m_isPressed && !isPhysicallyPressed)
 			-- m_currentKeyPressCount;
 		c.m_mkey.m_key->m_isPressed = isPhysicallyPressed;
+		if (isPhysicallyPressed)
+			c.m_mkey.m_key->m_vkey = vkey;
 	}
 
 	// create modifiers
@@ -1923,6 +1927,7 @@ void Engine::applySetting(std::shared_ptr<Setting> newSetting) {
 				key->m_isPressed = (*i)->m_isPressed;
 				key->m_isPressedOnWin32 = (*i)->m_isPressedOnWin32;
 				key->m_isPressedByAssign = (*i)->m_isPressedByAssign;
+				key->m_vkey = (*i)->m_vkey;
 			}
 		}
 		if (m_lastGeneratedKey)

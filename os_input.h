@@ -66,6 +66,23 @@ public:
 		return i_scanCode;
 	}
 
+	/** The other virtual key of a key on the numeric keypad, or 0 for any other
+	    key.  Its scan code alone stands for Home, Up and so on; with NumLock on
+	    the OS goes by this one instead, and changes over in mid-press when a
+	    Shift comes or goes. */
+	static BYTE keypadVKey(const ScanCode &i_scanCode) {
+		static const BYTE vkeys[] = {
+			VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, 0,		// 0x47 - 0x4a
+			VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, 0,		// 0x4b - 0x4e
+			VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3,			// 0x4f - 0x51
+			VK_NUMPAD0, VK_DECIMAL,						// 0x52 - 0x53
+		};
+		if ((i_scanCode.m_flags & ScanCode::E0E1) ||
+				i_scanCode.m_scan < 0x47 || 0x53 < i_scanCode.m_scan)
+			return 0;
+		return vkeys[i_scanCode.m_scan - 0x47];
+	}
+
 	/// Press or release a key.  Of the flags only E0 counts.
 	virtual bool sendKey(const ScanCode &i_scanCode, bool i_doPress) = 0;
 
@@ -85,8 +102,14 @@ public:
 	/// Turn the wheel: up or right when positive.
 	virtual bool sendWheel(WheelAxis i_axis, int i_delta) = 0;
 
-	/// Does the OS hold this key down ?  Of the flags only E0 counts.
-	virtual KeyState keyState(const ScanCode &i_scanCode) = 0;
+	/** Does the OS hold this key down ?  Of the flags only E0 counts.
+
+	    The OS keeps track of virtual keys, and which one a scan code stands for
+	    depends on the keyboard layout of the window in front.  i_vkey is the
+	    one the keyboard hook was given when the key was pressed.  With 0 the
+	    layout of the calling thread decides. */
+	virtual KeyState keyState(const ScanCode &i_scanCode,
+							  BYTE i_vkey = 0) = 0;
 
 	/// Does the OS hold this mouse button down ?
 	virtual KeyState buttonState(MouseButton i_button) = 0;

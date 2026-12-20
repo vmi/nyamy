@@ -80,11 +80,11 @@ public:
 	}
 
 	/// a key event that went through the hook, and what came of it
-	Sent type(const ScanCode &i_scanCode, bool i_isPressed) {
+	Sent type(const ScanCode &i_scanCode, bool i_isPressed, BYTE i_vkey = 0) {
 		EngineTestAccess::handleKeyInput(
 			&m_engine, i_scanCode.m_scan,
 			i_scanCode.m_flags |
-			(i_isPressed ? 0 : KEYBOARD_INPUT_DATA::BREAK));
+			(i_isPressed ? 0 : KEYBOARD_INPUT_DATA::BREAK), i_vkey);
 		return m_input.takeSent();
 	}
 
@@ -495,6 +495,64 @@ void reloadWithTheKeyThatIsHeld()
 }
 
 
+
+/** The window in front may have another keyboard layout than the engine thread,
+    and the OS then has the key down as another virtual key than its scan code
+    suggests.  The hook is told which. */
+void theOsIsAskedForTheRightVirtualKey()
+{
+	Rig r;
+	r.m_input.setVKeyState(VK_OEM_7, KeyState::Down);
+	r.type(A, true, VK_OEM_7);
+	r.m_input.setKeyState(A, KeyState::Up);		// what the scan code suggests
+	ENGINE_CHECK(r.type(A, true, VK_OEM_7) == Sent{ "key 1e down" },
+				 "a repeat is no more than that");
+	ENGINE_CHECK(!r.logged(L"drop stale key"), "the key is not taken for up");
+
+	// a new setting has to know about it as well
+	Rig other;
+	EngineTestAccess::applySetting(&r.m_engine, other.m_setting);
+	EngineTestAccess::makeGlobalCurrent(&r.m_engine);
+	r.m_input.setKeyState(A, KeyState::Up);
+	ENGINE_CHECK(r.type(A, true, VK_OEM_7) == Sent{ "key 1e down" },
+				 "nor is it after a reload");
+
+	r.m_input.setVKeyState(VK_OEM_7, KeyState::Up);
+	r.type(LSHIFT, true);
+	ENGINE_CHECK(r.logged(L"drop stale key"), "it is dropped once it is up");
+}
+
+
+/// a release is checked against the virtual key it came with
+void pressedOutsideAsAnotherVirtualKey()
+{
+	Rig r;
+	r.m_input.setVKeyState(VK_OEM_7, KeyState::Down);
+	ENGINE_CHECK(r.type(A, false, VK_OEM_7) == Sent{ "key 1e up" },
+				 "the release is sent on");
+	ENGINE_CHECK(r.logged(OUTSIDE), "and the log tells");
+}
+
+
+///
+void keypadKeysHaveTwoVirtualKeys()
+{
+	const std::pair<USHORT, BYTE> keys[] = {
+		{ 0x46, 0 }, { 0x47, VK_NUMPAD7 }, { 0x48, VK_NUMPAD8 },
+		{ 0x49, VK_NUMPAD9 }, { 0x4a, 0 }, { 0x4b, VK_NUMPAD4 },
+		{ 0x4c, VK_NUMPAD5 }, { 0x4d, VK_NUMPAD6 }, { 0x4e, 0 },
+		{ 0x4f, VK_NUMPAD1 }, { 0x50, VK_NUMPAD2 }, { 0x51, VK_NUMPAD3 },
+		{ 0x52, VK_NUMPAD0 }, { 0x53, VK_DECIMAL }, { 0x54, 0 },
+	};
+	for (const auto &k : keys) {
+		ENGINE_CHECK(OsInput::keypadVKey(ScanCode(k.first, 0)) == k.second,
+					 "a key of the keypad");
+		ENGINE_CHECK(!OsInput::keypadVKey(ScanCode(k.first, ScanCode::E0)),
+					 "its extended twin is another key");
+	}
+}
+
+
 } // namespace
 
 
@@ -515,4 +573,7 @@ void runStuckKeyTests()
 	dummyShiftLeavesAShiftInUseAlone();
 	reloadWithoutTheKeyThatIsHeld();
 	reloadWithTheKeyThatIsHeld();
+	theOsIsAskedForTheRightVirtualKey();
+	pressedOutsideAsAnotherVirtualKey();
+	keypadKeysHaveTwoVirtualKeys();
 }

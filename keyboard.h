@@ -44,7 +44,8 @@ public:
 	    scan code information defined above. */
 	USHORT Flags;
 
-	///
+	/// the virtual key, as the low level keyboard hook was given it; 0 for the
+	/// mouse
 	USHORT Reserved;
 
 	/** Device-specific additional information for the event. */
@@ -106,6 +107,8 @@ public:
 	bool m_isPressedOnWin32;
 	/// if this key pressed by assign
 	bool m_isPressedByAssign;
+	/// the virtual key it was last pressed as, or 0
+	BYTE m_vkey;
 
 private:
 	/// key name
@@ -121,6 +124,7 @@ public:
 			: m_isPressed(false),
 			m_isPressedOnWin32(false),
 			m_isPressedByAssign(false),
+			m_vkey(0),
 			m_scanCodesSize(0) { }
 
 	/// for Event::* only
@@ -128,6 +132,7 @@ public:
 			: m_isPressed(false),
 			m_isPressedOnWin32(false),
 			m_isPressedByAssign(false),
+			m_vkey(0),
 			m_scanCodesSize(0) {
 		addName(i_name);
 		addScanCode(ScanCode());

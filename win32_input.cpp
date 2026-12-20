@@ -89,8 +89,9 @@ static void activateConsoleAt(POINT i_pt)
 
 
 /// Convert a scan code to a virtual key code for GetAsyncKeyState().
-/// Returns 0 if the scan code has no reliable VK mapping.
-static USHORT scanCodeToVKey(const ScanCode &i_sc)
+/// Returns 0 if the scan code has no reliable VK mapping.  i_vkey is what the
+/// keyboard hook was given for the key, or 0.
+static USHORT scanCodeToVKey(const ScanCode &i_sc, BYTE i_vkey)
 {
 	bool isE0 = !!(i_sc.m_flags & ScanCode::E0);
 	// fixed table for modifier keys; MAPVK_VSC_TO_VK_EX support for
@@ -109,6 +110,12 @@ static USHORT scanCodeToVKey(const ScanCode &i_sc)
 	case 0x5c:
 		return isE0 ? VK_RWIN : 0;
 	}
+	// The hook knows better than MapVirtualKey(), which goes by the layout of
+	// this thread.  Not where one key has several of them: those of the IME
+	// keys (0xf0 - 0xf5) take turns, and the keypad is seen to by the caller.
+	if (i_vkey && i_vkey != 0xff && !(0xf0 <= i_vkey && i_vkey <= 0xf5) &&
+			!OsInput::keypadVKey(i_sc))
+		return i_vkey;
 	UINT scan = i_sc.m_scan | (isE0 ? 0xe000 : 0);
 	return static_cast<USHORT>(MapVirtualKey(scan, MAPVK_VSC_TO_VK_EX));
 }
@@ -276,9 +283,14 @@ bool Win32Input::sendWheel(WheelAxis i_axis, int i_delta)
 
 
 ///
-OsInput::KeyState Win32Input::keyState(const ScanCode &i_scanCode)
+OsInput::KeyState Win32Input::keyState(const ScanCode &i_scanCode, BYTE i_vkey)
 {
-	return vkeyState(scanCodeToVKey(normalize(i_scanCode)));
+	const ScanCode sc = normalize(i_scanCode);
+	// either one will do for a key of the numeric keypad
+	const BYTE keypadVKey = OsInput::keypadVKey(sc);
+	if (keypadVKey && vkeyState(keypadVKey) == KeyState::Down)
+		return KeyState::Down;
+	return vkeyState(scanCodeToVKey(sc, i_vkey));
 }
 
 

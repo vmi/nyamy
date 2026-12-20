@@ -244,11 +244,18 @@ public:
 
 	/// one key event, as the engine thread takes it off the queue
 	static void handleKeyInput(Engine *io_engine, USHORT i_makeCode,
-							   USHORT i_flags) {
+							   USHORT i_flags, BYTE i_vkey = 0) {
 		Engine::Lock lock(io_engine);
-		KEYBOARD_INPUT_DATA kid = { 0, i_makeCode, i_flags, 0, 0 };
+		KEYBOARD_INPUT_DATA kid = { 0, i_makeCode, i_flags, i_vkey, 0 };
 		io_engine->handleKeyInput(&kid);
 		io_engine->m_inputLogBlock.close();
+	}
+
+	/// the virtual key of the key event queued last; call with the queue
+	/// locked and not empty
+	static USHORT lastQueuedVKey(Engine *io_engine) {
+		return std::get<KEYBOARD_INPUT_DATA>(
+				   io_engine->m_inputQueue->back()).Reserved;
 	}
 
 	/// one event, as Windows hands it to the low level keyboard hook
