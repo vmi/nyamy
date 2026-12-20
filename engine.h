@@ -382,6 +382,12 @@ private:
                                                     on win32 ? */
 	std::atomic<bool> m_resyncForceRequested;	/** force resyncKeyStates
                                                     on next handler wakeup */
+	/** Modifier keys released by this engine, where the OS has not been seen
+	    to follow; see injectRelease().  Scan codes rather than keys, so that
+	    they outlive a change of the Setting. */
+	std::vector<ScanCode> m_unconfirmedReleases;
+	Key m_inputKey;				/** scan codes of the key event so
+                                                    far; some keys take several */
 	Key *m_lastGeneratedKey;			/// last generated key
 	Key *m_lastPressedKey[2];			/// last pressed key
 	ModifiedKey m_oneShotKey;			/// one shot key
@@ -484,6 +490,12 @@ private:
 	///
 	void keyboardHandler();
 
+	/** Process one key event.  Engine thread only, with m_mutex held once.
+
+	    Split out of keyboardHandler() so that it can be exercised without the
+	    engine thread and without a foreground window. */
+	void handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid);
+
 	/// activate a Setting.  Engine thread only, called at an event boundary.
 	void applySetting(std::shared_ptr<Setting> i_setting);
 
@@ -574,6 +586,26 @@ private:
 
 	/// drop pressed-key marks that no longer match the OS key state
 	void resyncKeyStates(bool i_force);
+
+	/// does this engine itself hold the key down on Win32 ?
+	bool isHeldOnWin32(const ScanCode &i_scanCode) const;
+
+	/** Release a key, and remember it unless the OS is seen to follow.
+
+	    A release is lost without a trace when the foreground changes to an
+	    elevated window or to a secure desktop before it is sent: SendInput()
+	    reports success in the first case.  The OS then holds the key down
+	    while this engine takes it to be up. */
+	void injectRelease(const ScanCode &i_scanCode);
+
+	/** Release a key the OS holds down although this engine does not.  i_note
+	    tells in the log how it came to that. */
+	void releaseStuckKey(const ScanCode &i_scanCode, const wchar_t *i_note);
+
+	/** Send the releases again that the OS did not follow.  i_scanCode and
+	    i_isPressed are the key event about to be processed: a key that has
+	    just been pressed again is none of them any more. */
+	void resendLostReleases(const ScanCode &i_scanCode, bool i_isPressed);
 
 	/// queue the release of the drag pseudo key; call with m_queueMutex held
 	void endDrag();

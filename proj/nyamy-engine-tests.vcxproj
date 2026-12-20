@@ -104,6 +104,7 @@
     <ClCompile Include="..\tests\engine\test_log_format.cpp" />
     <ClCompile Include="..\tests\engine\test_input_queue.cpp" />
     <ClCompile Include="..\tests\engine\test_os_input.cpp" />
+    <ClCompile Include="..\tests\engine\test_stuck_key.cpp" />
     <!-- no OS hook is installed from here; shared with nyamy-scripter-tests -->
     <ClCompile Include="..\tests\scripter\hook_stub.cpp" />
     <!-- what they test, and what it needs to link -->

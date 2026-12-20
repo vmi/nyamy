@@ -10,6 +10,7 @@
 #include "mayurc.h"
 #include "windowstool.h"
 
+#include <algorithm>
 #include <iomanip>
 
 #include <process.h>
@@ -383,6 +384,19 @@ static bool isMouseButtonKey(const Key *i_key)
 }
 
 
+/// Is this one of the modifier keys of Windows, as defmod lists them ?
+static bool isBasicModifierKey(Keyboard *i_keyboard, const Key *i_key)
+{
+	for (int i = Modifier::Type_begin; i < Modifier::Type_BASIC; ++ i) {
+		const Keyboard::Mods &mods =
+			i_keyboard->getModifiers(static_cast<Modifier::Type>(i));
+		if (std::find(mods.begin(), mods.end(), i_key) != mods.end())
+			return true;
+	}
+	return false;
+}
+
+
 // generate keyboard event for a key
 void Engine::generateKeyEvent(Key *i_key, bool i_doPress, bool i_isByAssign)
 {
@@ -428,9 +442,18 @@ void Engine::generateKeyEvent(Key *i_key, bool i_doPress, bool i_isByAssign)
 					 isMouseButtonKey(i_key);
 
 		if (doGenerate) {
+			// Only modifiers are worth the check: a stuck one changes every
+			// key after it, and their virtual keys do not depend on the
+			// keyboard layout, so the answer is about the right key.
+			const bool doesConfirm = !i_doPress && !isAlreadyReleased &&
+									 isBasicModifierKey(&s->m_keyboard, i_key);
 			KEYBOARD_INPUT_DATA kid = { 0, 0, 0, 0, 0 };
 			const ScanCode *sc = i_key->getScanCodes();
 			for (size_t i = 0; i < i_key->getScanCodesSize(); ++ i) {
+				if (doesConfirm) {
+					injectRelease(sc[i]);
+					continue;
+				}
 				kid.MakeCode = sc[i].m_scan;
 				kid.Flags = sc[i].m_flags;
 				if (!i_doPress)
@@ -916,6 +939,110 @@ void Engine::resyncKeyStates(bool i_force)
 }
 
 
+// does this engine itself hold the key down on Win32 ?
+bool Engine::isHeldOnWin32(const ScanCode &i_scanCode) const
+{
+	const ScanCode sc = OsInput::normalize(i_scanCode);
+	auto s = m_setting.load(std::memory_order_relaxed);
+	for (Keyboard::KeyIterator i = s->m_keyboard.getKeyIterator(); *i; ++ i) {
+		const Key *key = *i;
+		if (!key->m_isPressedOnWin32)
+			continue;
+		for (size_t j = 0; j < key->getScanCodesSize(); ++ j)
+			if (OsInput::normalize(key->getScanCodes()[j]) == sc)
+				return true;
+	}
+	return false;
+}
+
+
+// release a key, and remember it unless the OS is seen to follow
+void Engine::injectRelease(const ScanCode &i_scanCode)
+{
+	KEYBOARD_INPUT_DATA kid = { 0, i_scanCode.m_scan, 0, 0, 0 };
+	kid.Flags = (i_scanCode.m_flags & ScanCode::E0E1) |
+				KEYBOARD_INPUT_DATA::BREAK;
+
+	// Being up afterwards is not enough.  Away from its own desktop this
+	// process is told that nothing is down, which is just when the release
+	// gets lost.  Only a key seen to go from down to up is known to be up.
+	const bool wasDown =
+		m_osInput.keyState(i_scanCode) == OsInput::KeyState::Down;
+	injectInput(&kid);
+	if (wasDown && m_osInput.keyState(i_scanCode) == OsInput::KeyState::Up)
+		return;
+
+	if (std::find(m_unconfirmedReleases.begin(), m_unconfirmedReleases.end(),
+				  i_scanCode) == m_unconfirmedReleases.end())
+		m_unconfirmedReleases.push_back(i_scanCode);
+}
+
+
+// release a key the OS holds down although this engine does not
+void Engine::releaseStuckKey(const ScanCode &i_scanCode, const wchar_t *i_note)
+{
+	auto s = m_setting.load(std::memory_order_relaxed);
+	Key scanCode;
+	scanCode.addScanCode(ScanCode(i_scanCode.m_scan,
+								  i_scanCode.m_flags & ScanCode::E0E1));
+	ModifiedKey mkey(s->m_keyboard.searchKey(scanCode));
+	mkey.m_modifier.on(Modifier::Type_Up);
+	mkey.m_modifier.off(Modifier::Type_Down);
+
+	// At Info: it is rare, and whoever looks for the cause of a stuck key
+	// will not have turned on the details beforehand.
+	LogBlock block(m_log, LogLevel::Info);
+	logNote(LogLevel::Info, L"resync");
+
+	// The release of an Alt or a Windows key opens a menu when nothing else
+	// was pressed along with it, so press something: a Control, or a Shift if
+	// a Control is in use.  Not the other way round, because Alt and Shift
+	// together switch the input language.
+	auto isOneOf = [&](Modifier::Type i_type) {
+		const Keyboard::Mods &mods = s->m_keyboard.getModifiers(i_type);
+		return mkey.m_key &&
+			std::find(mods.begin(), mods.end(), mkey.m_key) != mods.end();
+	};
+	if (isOneOf(Modifier::Type_Alt) || isOneOf(Modifier::Type_Windows)) {
+		for (Modifier::Type type : { Modifier::Type_Control,
+									 Modifier::Type_Shift }) {
+			const Keyboard::Mods &mods = s->m_keyboard.getModifiers(type);
+			if (mods.empty() ||
+					std::any_of(mods.begin(), mods.end(), [](const Key *i_key) {
+						return i_key->m_isPressedOnWin32;
+					}))
+				continue;
+			generateKeyEvent(mods.front(), true, false);
+			generateKeyEvent(mods.front(), false, false);
+			break;
+		}
+	}
+
+	injectRelease(i_scanCode);
+	outputToLog(&scanCode, mkey, LogLevel::Info, L"OUT", i_note);
+}
+
+
+// send the releases again that the OS did not follow
+void Engine::resendLostReleases(const ScanCode &i_scanCode, bool i_isPressed)
+{
+	if (m_unconfirmedReleases.empty())
+		return;
+
+	// those that get lost once more are put back by releaseStuckKey()
+	std::vector<ScanCode> releases;
+	releases.swap(m_unconfirmedReleases);
+	for (const ScanCode &sc : releases) {
+		if (i_isPressed &&
+				OsInput::normalize(sc) == OsInput::normalize(i_scanCode))
+			continue;
+		if (m_osInput.keyState(sc) == OsInput::KeyState::Down &&
+				!isHeldOnWin32(sc))
+			releaseStuckKey(sc, L"(still down, released again)");
+	}
+}
+
+
 // park the engine thread with m_mutex released.  See the header for why the
 // mutex has to go and what stays safe while it is gone.
 Engine::WaitResult Engine::waitWhileUnlocked(HANDLE i_event, DWORD i_timeout)
@@ -1270,7 +1397,6 @@ unsigned int WINAPI Engine::keyboardHandler(void *i_this)
 void Engine::keyboardHandler()
 {
 	// loop
-	Key key;
 	while (1) {
 		InputEvent event;
 
@@ -1370,162 +1496,200 @@ void Engine::keyboardHandler()
 			continue;
 		}
 
-		// KEYBOARD_INPUT_DATA processing
-		KEYBOARD_INPUT_DATA &kid = std::get<KEYBOARD_INPUT_DATA>(event);
+		handleKeyInput(&std::get<KEYBOARD_INPUT_DATA>(event));
+	}
+}
 
-		// Passing keys on untouched is the right thing to do with no setting
-		// to apply, so this is Info rather than a warning - but the log used
-		// to say nothing at all, leaving "my keys are not being remapped" with
-		// no answer during the seconds the scripter takes to start.  Being
-		// disabled is a deliberate state and stays quiet.
-		reportSticky(&m_noticeSettingNotReady, !s, LogLevel::Info,
-					 L"no setting yet; keys are not remapped", false);
 
-		if (!s ||						// m_setting has not been loaded
-				!m_isEnabled) {	// disabled
-			if (m_isLogMode) {
-				Key key2;
-				key2.addScanCode(ScanCode(kid.MakeCode, kid.Flags));
-				outputInputToLog(&key2, ModifiedKey(), LogLevel::Info);
-				if (kid.Flags & KEYBOARD_INPUT_DATA::E1) {
-					// through mouse event even if log mode
-					injectInput(&kid);
-				}
-			} else {
-				injectInput(&kid);
-			}
-			updateLastPressedKey(NULL);
-			continue;
-		}
+// process one key event, from the search for its key to what it generates
+void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
+{
+	auto s = m_setting.load(std::memory_order_acquire);
 
-		// Once per state, not once per key event.  These conditions hold until
-		// the focus or the setting changes, and a line per event fills the log
-		// ring - throwing away the lines that say how the state was reached.
-		reportSticky(&m_noticeNoFocusOfThread, !m_currentFocusOfThread,
-					 LogLevel::Error,
-					 L"internal error: m_currentFocusOfThread == NULL");
-		reportSticky(&m_noticeNoKeymap, !m_currentKeymap, LogLevel::Error,
-					 L"internal error: m_currentKeymap == NULL");
+	// Passing keys on untouched is the right thing to do with no setting
+	// to apply, so this is Info rather than a warning - but the log used
+	// to say nothing at all, leaving "my keys are not being remapped" with
+	// no answer during the seconds the scripter takes to start.  Being
+	// disabled is a deliberate state and stays quiet.
+	reportSticky(&m_noticeSettingNotReady, !s, LogLevel::Info,
+				 L"no setting yet; keys are not remapped", false);
 
-		if (!m_currentFocusOfThread ||
-				!m_currentKeymap) {
-			injectInput(&kid);
-			updateLastPressedKey(NULL);
-			continue;
-		}
-
-		// drop stale pressed marks before evaluating modifiers so the
-		// first key after returning from a secure desktop or an elevated
-		// foreground window is interpreted with the real modifier state
-		resyncKeyStates(false);
-
-		Current c;
-		c.m_keymap = m_currentKeymap;
-		c.m_i = m_currentFocusOfThread->m_keymaps.begin();
-
-		// search key
-		key.addScanCode(ScanCode(kid.MakeCode, kid.Flags));
-		c.m_mkey = s->m_keyboard.searchKey(key);
-		if (!c.m_mkey.m_key) {
-			c.m_mkey.m_key = s->m_keyboard.searchPrefixKey(key);
-			if (c.m_mkey.m_key)
-				continue;
-		}
-
-		// press the key and update counter
-		bool isPhysicallyPressed
-		= !(key.getScanCodes()[0].m_flags & ScanCode::BREAK);
-		if (c.m_mkey.m_key) {
-			if (!c.m_mkey.m_key->m_isPressed && isPhysicallyPressed)
-				++ m_currentKeyPressCount;
-			else if (c.m_mkey.m_key->m_isPressed && !isPhysicallyPressed)
-				-- m_currentKeyPressCount;
-			c.m_mkey.m_key->m_isPressed = isPhysicallyPressed;
-		}
-
-		// create modifiers
-		c.m_mkey.m_modifier = getCurrentModifiers(c.m_mkey.m_key,
-							  isPhysicallyPressed);
-		Keymap::AssignMode am;
-		bool isModifier = fixModifierKey(&c.m_mkey, &am);
-		if (m_isPrefix) {
-			if (isModifier && m_doesIgnoreModifierForPrefix)
-				am = Keymap::AM_true;
-			if (m_doesEditNextModifier) {
-				Modifier modifier = m_modifierForNextKey;
-				modifier.add(c.m_mkey.m_modifier);
-				c.m_mkey.m_modifier = modifier;
-			}
-		}
-
+	if (!s ||						// m_setting has not been loaded
+			!m_isEnabled) {	// disabled
 		if (m_isLogMode) {
-			outputInputToLog(&key, c.m_mkey, LogLevel::Info, isModifier);
-			if (kid.Flags & KEYBOARD_INPUT_DATA::E1) {
+			Key key2;
+			key2.addScanCode(ScanCode(i_kid->MakeCode, i_kid->Flags));
+			outputInputToLog(&key2, ModifiedKey(), LogLevel::Info);
+			if (i_kid->Flags & KEYBOARD_INPUT_DATA::E1) {
 				// through mouse event even if log mode
-				injectInputThrough(&kid, c.m_mkey.m_key);
+				injectInput(i_kid);
 			}
-		} else if (am == Keymap::AM_true) {
-			// true modifier doesn't generate scan code
-			outputInputToLog(&key, c.m_mkey, LogLevel::Debug, isModifier);
-			logNote(LogLevel::Debug, L"true modifier");
-		} else if (am == Keymap::AM_oneShot || am == Keymap::AM_oneShotRepeatable) {
-			// oneShot modifier doesn't generate scan code
-			outputInputToLog(&key, c.m_mkey, LogLevel::Debug, isModifier);
-			logNote(LogLevel::Debug,
-					(am == Keymap::AM_oneShot) ? L"one shot modifier"
-					: L"one shot repeatable modifier");
-			if (isPhysicallyPressed) {
-				if (am == Keymap::AM_oneShotRepeatable	// the key is repeating
-						&& m_oneShotKey.m_key == c.m_mkey.m_key) {
-					if (m_oneShotRepeatableRepeatCount <
-							s->m_oneShotRepeatableDelay) {
-						; // delay
-					} else {
-						Current cnew = c;
-						beginGeneratingKeyboardEvents(cnew, false);
-					}
-					++ m_oneShotRepeatableRepeatCount;
-				} else {
-					m_oneShotKey = c.m_mkey;
-					m_oneShotRepeatableRepeatCount = 0;
-				}
-			} else {
-				if (m_oneShotKey.m_key) {
-					Current cnew = c;
-					cnew.m_mkey.m_modifier = m_oneShotKey.m_modifier;
-					cnew.m_mkey.m_modifier.off(Modifier::Type_Up);
-					cnew.m_mkey.m_modifier.on(Modifier::Type_Down);
-					beginGeneratingKeyboardEvents(cnew, false);
+		} else {
+			injectInput(i_kid);
+		}
+		updateLastPressedKey(NULL);
+		return;
+	}
 
-					cnew = c;
-					cnew.m_mkey.m_modifier = m_oneShotKey.m_modifier;
-					cnew.m_mkey.m_modifier.on(Modifier::Type_Up);
-					cnew.m_mkey.m_modifier.off(Modifier::Type_Down);
+	// Once per state, not once per key event.  These conditions hold until
+	// the focus or the setting changes, and a line per event fills the log
+	// ring - throwing away the lines that say how the state was reached.
+	reportSticky(&m_noticeNoFocusOfThread, !m_currentFocusOfThread,
+				 LogLevel::Error,
+				 L"internal error: m_currentFocusOfThread == NULL");
+	reportSticky(&m_noticeNoKeymap, !m_currentKeymap, LogLevel::Error,
+				 L"internal error: m_currentKeymap == NULL");
+
+	if (!m_currentFocusOfThread ||
+			!m_currentKeymap) {
+		injectInput(i_kid);
+		updateLastPressedKey(NULL);
+		return;
+	}
+
+	const ScanCode scanCode(i_kid->MakeCode, i_kid->Flags & ScanCode::E0E1);
+	// Neither the mouse, nor the Shift and Control that Windows makes up
+	// (0x22a around the numeric keypad, 0x21d for AltGr).  Nobody presses
+	// those, and the key they resemble may well be in use.
+	const bool isRealKey =
+		!(i_kid->Flags & KEYBOARD_INPUT_DATA::E1) && i_kid->MakeCode <= 0xff;
+	// before resyncKeyStates(): what that one releases has yet to be checked,
+	// and has to be left for the next key event
+	resendLostReleases(scanCode, !(i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK));
+
+	// drop stale pressed marks before evaluating modifiers so the
+	// first key after returning from a secure desktop or an elevated
+	// foreground window is interpreted with the real modifier state
+	resyncKeyStates(false);
+
+	Current c;
+	c.m_keymap = m_currentKeymap;
+	c.m_i = m_currentFocusOfThread->m_keymaps.begin();
+
+	// search key
+	m_inputKey.addScanCode(ScanCode(i_kid->MakeCode, i_kid->Flags));
+	c.m_mkey = s->m_keyboard.searchKey(m_inputKey);
+	if (!c.m_mkey.m_key) {
+		c.m_mkey.m_key = s->m_keyboard.searchPrefixKey(m_inputKey);
+		if (c.m_mkey.m_key)
+			return;
+	}
+
+	// press the key and update counter
+	bool isPhysicallyPressed
+	= !(m_inputKey.getScanCodes()[0].m_flags & ScanCode::BREAK);
+
+	// The OS can hold a key down that this engine neither pressed nor saw
+	// pressed: the press got there without passing through the hook, which is
+	// not called while an elevated window or a secure desktop is in the
+	// foreground, and is skipped when it is slow to answer.  The hook did
+	// swallow the release, though, so the OS will not see one unless it is
+	// sent from here.  That comes before anything the release sets off, which
+	// is not meant to be modified by the stuck key.
+	const bool isPressedOutside =
+		isRealKey && !(c.m_mkey.m_key && c.m_mkey.m_key->m_isPressed) &&
+		m_osInput.keyState(scanCode) == OsInput::KeyState::Down &&
+		!isHeldOnWin32(scanCode);
+	static const wchar_t pressedOutside[] = L"(pressed outside, released)";
+	if (isPressedOutside && !isPhysicallyPressed)
+		releaseStuckKey(scanCode, pressedOutside);
+
+	if (c.m_mkey.m_key) {
+		if (!c.m_mkey.m_key->m_isPressed && isPhysicallyPressed)
+			++ m_currentKeyPressCount;
+		else if (c.m_mkey.m_key->m_isPressed && !isPhysicallyPressed)
+			-- m_currentKeyPressCount;
+		c.m_mkey.m_key->m_isPressed = isPhysicallyPressed;
+	}
+
+	// create modifiers
+	c.m_mkey.m_modifier = getCurrentModifiers(c.m_mkey.m_key,
+						  isPhysicallyPressed);
+	Keymap::AssignMode am;
+	bool isModifier = fixModifierKey(&c.m_mkey, &am);
+	if (m_isPrefix) {
+		if (isModifier && m_doesIgnoreModifierForPrefix)
+			am = Keymap::AM_true;
+		if (m_doesEditNextModifier) {
+			Modifier modifier = m_modifierForNextKey;
+			modifier.add(c.m_mkey.m_modifier);
+			c.m_mkey.m_modifier = modifier;
+		}
+	}
+
+	if (m_isLogMode) {
+		outputInputToLog(&m_inputKey, c.m_mkey, LogLevel::Info, isModifier);
+		if (i_kid->Flags & KEYBOARD_INPUT_DATA::E1) {
+			// through mouse event even if log mode
+			injectInputThrough(i_kid, c.m_mkey.m_key);
+		}
+	} else if (am == Keymap::AM_true) {
+		// true modifier doesn't generate scan code
+		outputInputToLog(&m_inputKey, c.m_mkey, LogLevel::Debug, isModifier);
+		logNote(LogLevel::Debug, L"true modifier");
+	} else if (am == Keymap::AM_oneShot || am == Keymap::AM_oneShotRepeatable) {
+		// oneShot modifier doesn't generate scan code
+		outputInputToLog(&m_inputKey, c.m_mkey, LogLevel::Debug, isModifier);
+		logNote(LogLevel::Debug,
+				(am == Keymap::AM_oneShot) ? L"one shot modifier"
+				: L"one shot repeatable modifier");
+		if (isPhysicallyPressed) {
+			if (am == Keymap::AM_oneShotRepeatable	// the key is repeating
+					&& m_oneShotKey.m_key == c.m_mkey.m_key) {
+				if (m_oneShotRepeatableRepeatCount <
+						s->m_oneShotRepeatableDelay) {
+					; // delay
+				} else {
+					Current cnew = c;
 					beginGeneratingKeyboardEvents(cnew, false);
 				}
-				m_oneShotKey.m_key = NULL;
+				++ m_oneShotRepeatableRepeatCount;
+			} else {
+				m_oneShotKey = c.m_mkey;
 				m_oneShotRepeatableRepeatCount = 0;
 			}
-		} else if (c.m_mkey.m_key) {
-			// normal key
-			outputInputToLog(&key, c.m_mkey, LogLevel::Debug, isModifier);
-			if (isPhysicallyPressed)
-				m_oneShotKey.m_key = NULL;
-			beginGeneratingKeyboardEvents(c, isModifier);
 		} else {
-			// undefined key
-			if (kid.Flags & KEYBOARD_INPUT_DATA::E1) {
-				// through mouse event even if undefined for fail safe
-				injectInput(&kid);
+			if (m_oneShotKey.m_key) {
+				Current cnew = c;
+				cnew.m_mkey.m_modifier = m_oneShotKey.m_modifier;
+				cnew.m_mkey.m_modifier.off(Modifier::Type_Up);
+				cnew.m_mkey.m_modifier.on(Modifier::Type_Down);
+				beginGeneratingKeyboardEvents(cnew, false);
+
+				cnew = c;
+				cnew.m_mkey.m_modifier = m_oneShotKey.m_modifier;
+				cnew.m_mkey.m_modifier.on(Modifier::Type_Up);
+				cnew.m_mkey.m_modifier.off(Modifier::Type_Down);
+				beginGeneratingKeyboardEvents(cnew, false);
 			}
+			m_oneShotKey.m_key = NULL;
+			m_oneShotRepeatableRepeatCount = 0;
 		}
-
-		// if counter is zero, reset modifiers and keys on win32
-		resetModifiersIfIdle();
-
-		key.initialize();
-		updateLastPressedKey(isPhysicallyPressed ? c.m_mkey.m_key : NULL);
+	} else if (c.m_mkey.m_key) {
+		// normal key
+		outputInputToLog(&m_inputKey, c.m_mkey, LogLevel::Debug, isModifier);
+		if (isPhysicallyPressed)
+			m_oneShotKey.m_key = NULL;
+		beginGeneratingKeyboardEvents(c, isModifier);
+	} else {
+		// undefined key
+		if (i_kid->Flags & KEYBOARD_INPUT_DATA::E1) {
+			// through mouse event even if undefined for fail safe
+			injectInput(i_kid);
+		}
 	}
+
+	// This press is an auto-repeat of one that got past the hook.  If the key
+	// stands for itself it is down now and this engine's to release, but one
+	// that stands for something else must not stay down as itself.
+	if (isPressedOutside && isPhysicallyPressed && !isHeldOnWin32(scanCode))
+		releaseStuckKey(scanCode, pressedOutside);
+
+	// if counter is zero, reset modifiers and keys on win32
+	resetModifiersIfIdle();
+
+	m_inputKey.initialize();
+	updateLastPressedKey(isPhysicallyPressed ? c.m_mkey.m_key : NULL);
 }
 
 

@@ -36,6 +36,27 @@ public:
 		m_keyStates[keyOf(i_scanCode)] = i_state;
 	}
 
+	/// From here on the keys sent are kept track of, the way the OS does: they
+	/// change what keyState() answers, and a key never mentioned is Up.
+	void trackKeys() {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_isTracking = true;
+	}
+
+	/// Take the keys sent without acting on them, as the OS does while the
+	/// foreground window belongs to a more privileged process.  They are still
+	/// written down.
+	void discardInput(bool i_isDiscarding) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_isDiscarding = i_isDiscarding;
+	}
+
+	/// Answer Up for every key, as the OS does while another desktop is shown.
+	void hideKeys(bool i_isHiding) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_isHiding = i_isHiding;
+	}
+
 	/// what buttonState() answers; Unknown until this is called
 	void setButtonState(MouseButton i_button, KeyState i_state) {
 		std::lock_guard<std::mutex> lock(m_mutex);
@@ -52,6 +73,12 @@ public:
 		std::ostringstream s;
 		s << "key " << (keyOf(i_scanCode).second ? "E0-" : "") << std::hex
 		<< i_scanCode.m_scan << edge(i_doPress);
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (m_isTracking && !m_isDiscarding)
+				m_keyStates[keyOf(i_scanCode)] =
+					i_doPress ? KeyState::Down : KeyState::Up;
+		}
 		return record(s.str());
 	}
 
@@ -85,7 +112,11 @@ public:
 	KeyState keyState(const ScanCode &i_scanCode) override {
 		std::lock_guard<std::mutex> lock(m_mutex);
 		auto i = m_keyStates.find(keyOf(i_scanCode));
-		return (i == m_keyStates.end()) ? KeyState::Unknown : i->second;
+		if (m_isHiding)
+			return KeyState::Up;
+		if (i != m_keyStates.end())
+			return i->second;
+		return m_isTracking ? KeyState::Up : KeyState::Unknown;
 	}
 
 	KeyState buttonState(MouseButton i_button) override {
@@ -116,7 +147,8 @@ private:
 	using KeyId = std::pair<USHORT, bool>;
 
 	static KeyId keyOf(const ScanCode &i_scanCode) {
-		return KeyId(i_scanCode.m_scan, !!(i_scanCode.m_flags & ScanCode::E0));
+		const ScanCode sc = normalize(i_scanCode);
+		return KeyId(sc.m_scan, !!(sc.m_flags & ScanCode::E0));
 	}
 
 	static const char *edge(bool i_doPress) {
@@ -135,6 +167,9 @@ private:
 	std::map<KeyId, KeyState> m_keyStates;	///
 	std::map<MouseButton, KeyState> m_buttonStates;	///
 	POINT m_cursor = {};			///
+	bool m_isTracking = false;		///
+	bool m_isDiscarding = false;	///
+	bool m_isHiding = false;		///
 };
 
 
