@@ -408,6 +408,22 @@ void releaseThatCouldNotBeChecked()
 }
 
 
+
+/// the key is kept from everyone, so the log has to say that it came
+void undefinedKeysAreLogged()
+{
+	Rig r;
+	ENGINE_CHECK(r.type(ScanCode(0x77, 0), true).empty(), "it is not sent on");
+	const std::wstring log = takeLog(&r.m_log);
+	ENGINE_CHECK(logHas(log, L"IN 0x77"), "its scan code is in the log");
+	ENGINE_CHECK(logHas(log, L"* undefined key"), "and what became of it");
+
+	r.type(ScanCode(0x22a, 0), false);
+	ENGINE_CHECK(r.logged(L"* made up by Windows"),
+				 "one that Windows made up is told apart");
+}
+
+
 } // namespace
 
 
@@ -424,4 +440,5 @@ void runStuckKeyTests()
 	releaseTheOsThrewAway();
 	deliveredReleaseIsForgotten();
 	releaseThatCouldNotBeChecked();
+	undefinedKeysAreLogged();
 }

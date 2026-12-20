@@ -1679,10 +1679,19 @@ void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
 			m_oneShotKey.m_key = NULL;
 		beginGeneratingKeyboardEvents(c, isModifier);
 	} else {
-		// undefined key
+		// Undefined key.  It goes nowhere from here, so without a line in the
+		// log nothing would tell that it ever came.
+		outputInputToLog(&m_inputKey, c.m_mkey, LogLevel::Debug, isModifier);
 		if (i_kid->Flags & KEYBOARD_INPUT_DATA::E1) {
+			logNote(LogLevel::Debug, L"undefined, sent on as it is");
 			// through mouse event even if undefined for fail safe
 			injectInput(i_kid);
+		} else if (0xff < i_kid->MakeCode) {
+			// the Shift and Control that Windows makes up; see isVerifiable.
+			// The engine has its own idea of those, so they are to be dropped.
+			logNote(LogLevel::Debug, L"made up by Windows, discarded");
+		} else {
+			logNote(LogLevel::Debug, L"undefined key, discarded");
 		}
 	}
 
