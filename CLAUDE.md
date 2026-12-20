@@ -18,7 +18,7 @@ MSBuild proj/nyamy-scripter-tests.vcxproj -p:Configuration=Debug -p:Platform=x64
 - **個別 vcxproj ではなく sln 経由でビルドする** (プロジェクトごとに x64 / Win32 が混在)。OutDir は全プロジェクト共有なので `TargetName` の重複は implib の LNK1104 を招く。
 - 前提となる生成物: mruby (`git submodule update --init` → `tools/build_mruby.ps1 Release Debug`)、`functions.h` (`tools/ps1exec.cmd tools/makefunc.ps1 engine.h functions.h`。gitignore 対象で、engine.h の関数定義を変えたら再生成)。
 - `VERSION` は `proj/nyamy.props` の 1 行が唯一のソースで、全 TU にマクロ定義済み。**新規コードでこの識別子を使わない**。Release は C4703 (未初期化ポインタ) がエラー。
-- `nyamy-scripter-tests` は名前に反して**本体のソースをほぼ全部コンパイルする**。`nyamy-engine-tests` もそこから mruby と scripter を除いた一式をコンパイルする。本体に `.cpp` を足したら `nyamy.vcxproj` を含む 3 つすべてへ。テストは `Debug/` へコピーされた設定を読むので、`.mayu` / `.mayu.rb` を編集したら要リビルド。
+- `nyamy-scripter-tests` は名前に反して**本体のソースをほぼ全部コンパイルする**。`nyamy-engine-tests` もそこから mruby と scripter を除いた一式をコンパイルする。本体に `.cpp` を足したら `nyamy.vcxproj` を含む 3 つすべてへ (例外は `win32_input.cpp`。本物のデスクトップへ入力を出すので、テストには入れず `FakeOsInput` を使う)。テストは `Debug/` へコピーされた設定を読むので、`.mayu` / `.mayu.rb` を編集したら要リビルド。
 - `Engine` は `tests/engine/engine_test.h` の `EngineTestAccess` を `friend` にしている。**テストのために振る舞いを差し替えるマクロは入れない** (出荷物とテスト対象が別物になる)。詳細は `doc/testing.md` 1.2 節。
 - `.vcxproj` / `.props` は直接編集してよい。
 
@@ -32,6 +32,7 @@ MSBuild proj/nyamy-scripter-tests.vcxproj -p:Configuration=Debug -p:Platform=x64
 
 - nyamy ↔ scripter は 4 本のハンドル (ctrl=`NYS_CTRL` / cmd=`NYS_CMD` / msg=stdout+stderr をマージしたログ / stdin=NUL)。**stdin/stdout/stderr はバイナリプロトコルに使わない**。
 - CmdStream は `Reset` … `Commit` が 1 つの設定定義ブロック。参照解決は Commit 時に遅延するので定義順は不問。**リロードは scripter プロセスの再起動**で、`load()` は非同期、完成通知は `WM_APP_scripterSettingReady`。
+- OS への入力の送出とキー状態の照会は `OsInput` (`os_input.h`) を通す。`engine.cpp` / `function.cpp` から `SendInput()` や `GetAsyncKeyState()` などを直接呼ばない。
 - ルート = 本体側、`scripter/` = コンパイラ側。設定の保存先はレジストリではなく `nyamy.ini` (UTF-8 BOM)。ログは固定長リングの `LogBuffer` が保持し、ログダイアログは表示器にすぎない。
 
 ## ドキュメント (`doc/`)

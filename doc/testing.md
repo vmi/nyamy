@@ -32,13 +32,15 @@ MSBuild proj/nyamy-engine-tests.vcxproj -p:Configuration=Debug -p:Platform=x64
 Debug/nyamy-engine-tests.exe
 ```
 
-対象は `Engine::applySetting()` と、その周辺 (`ensureKeymaps()` / `canRunAdHocKeySeq()` / `StickyNotice`)、ログの書式 (`msgstream.h` のブロックとキーの行)、および入力キューの排他 (`doc/event-flow.md` 1 章「入力キューの排他」)。ソース一覧は `nyamy-scripter-tests` から mruby と scripter を抜いたもので、`tests/scripter/hook_stub.cpp` を共有している。**OS フックは一切導入しない。**
+対象は `Engine::applySetting()` と、その周辺 (`ensureKeymaps()` / `canRunAdHocKeySeq()` / `StickyNotice`)、ログの書式 (`msgstream.h` のブロックとキーの行)、入力キューの排他 (`doc/event-flow.md` 1 章「入力キューの排他」)、および OS への入力の送出とキー状態の照合 (`test_os_input.cpp`)。ソース一覧は `nyamy-scripter-tests` から mruby と scripter を抜いたもので、`tests/scripter/hook_stub.cpp` を共有している。**OS フックは一切導入しない。**
 
 テストを足すときは `tests/engine/` に `test_*.cpp` を作り、`engine_test.h` に `run*Tests()` を宣言して `engine_test_main.cpp` から呼ぶ。
 
 **入口は `EngineTestAccess` (`engine_test.h`) で、`Engine` が `friend` に指定している。** `checkFocusWindow()` は `GetForegroundWindow()` から始まって 8 個の Win32 照会を辿るのでテストから制御できず、そこを避けて `applySetting()` などを直接叩くための窓口。`friend` はコード生成に影響しないので、出荷されるバイナリは変わらない。**振る舞いを差し替えるテスト専用マクロは使わない** (テストしたものと出荷するものが別になるため)。
 
-入力キューのテスト (`test_input_queue.cpp`) だけは `Engine::start()` で engine スレッドを実際に動かす。フックはスタブなので導入されないが、**engine スレッドが処理したキーイベントは `SendInput` で本物のデスクトップへ注入される**。そのため `KEYBOARD_INPUT_DATA` は積まず、Setting 無しでは黙って捨てられる `AdHocKeySeq` を積む。さらにログモードにしておき、空のキューから作られたキーイベントがあれば、注入されずにログへ出るようにしている。engine スレッドが `m_queueMutex` を持ったまま待つ退行が入ると停止処理もそこで止まるので、このテストはそれを検出した時点で残りを実行せずに終了する。
+**テストから本物のデスクトップへ入力は出ない。** `Engine` は OS への入力の送出とキー状態の照会を `OsInput` (`os_input.h`) 経由で行い、コンストラクターで受け取る。テストは `FakeOsInput` (`fake_os_input.h`) を渡す。送られたものを文字列で記録し (`takeSent()`)、キー状態の答えはテストから決められる (`setKeyState()` / `setButtonState()`)。本物の実装 `win32_input.cpp` はテストのプロジェクトに入れない。そのため、`Win32Input` 自体 (仮想キーへの変換、座標の変換、整合性レベルの判定) は自動テストの対象外で、変えたら実機で確かめる。
+
+入力キューのテスト (`test_input_queue.cpp`) だけは `Engine::start()` で engine スレッドを実際に動かす。フックはスタブなので導入されない。`KEYBOARD_INPUT_DATA` は積まず、Setting 無しでは黙って捨てられる `AdHocKeySeq` を積む。さらにログモードにしておき、空のキューから作られたキーイベントがあれば、ログに出て検出できるようにしている。engine スレッドが `m_queueMutex` を持ったまま待つ退行が入ると停止処理もそこで止まるので、このテストはそれを検出した時点で残りを実行せずに終了する。
 
 ログの検証は `womsgstream` を attach せずに使い、`takeString()` で本文を取る。attach していなければ `PostMessage` は行われず、書かれたテキストがそのまま溜まる。詳細レベルの行を見たいときは `setThreshold(LogLevel::Debug)` を呼ぶ。
 
@@ -53,7 +55,7 @@ Debug/nyamy-scripter-tests.exe
 
 `.mayu` / `.mayu.rb` はビルド時に出力先へコピーされる。
 
-> このプロジェクトは名前に反して**本体側のソースをほぼ全部コンパイルしている** (`engine.cpp` / `dlglog.cpp` / `function.cpp` など)。本体に新しい `.cpp` を足したら、**`nyamy.vcxproj` だけでなく、こちらと `nyamy-engine-tests.vcxproj` にも足すこと。** 呼ばれている関数がすべてヘッダ内 inline のうちはリンクが通ってしまうので、忘れても当面は気付けない。
+> このプロジェクトは名前に反して**本体側のソースをほぼ全部コンパイルしている** (`engine.cpp` / `dlglog.cpp` / `function.cpp` など)。本体に新しい `.cpp` を足したら、**`nyamy.vcxproj` だけでなく、こちらと `nyamy-engine-tests.vcxproj` にも足すこと** (`win32_input.cpp` は例外。1.2 節)。 呼ばれている関数がすべてヘッダ内 inline のうちはリンクが通ってしまうので、忘れても当面は気付けない。
 
 > **設定ファイルを編集したら必ずリビルドしてからテストを実行すること。** テストは `Debug\` にコピーされた設定を読む (`NYAMY_ROOT` = exe のディレクトリ)。リポジトリ側だけ編集して `.exe` を直接実行すると古い設定で走り、「テストが差分を検出しない」という誤った結論になる。
 
