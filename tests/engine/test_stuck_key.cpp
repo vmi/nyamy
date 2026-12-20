@@ -2,8 +2,8 @@
 // test_stuck_key.cpp
 //
 // Keys the OS is left holding down although nobody holds them: the ones whose
-// press got to the OS without passing through the engine, and the ones whose
-// release the OS threw away.
+// press got to the OS without passing through the engine, the ones whose release
+// the OS threw away, and the ones Windows pressed on its own.
 
 
 #include "engine_test.h"
@@ -19,6 +19,8 @@ using Sent = std::vector<std::string>;
 
 const ScanCode A(0x1e, 0);
 const ScanCode CAPS(0x3a, 0);
+const ScanCode ZENKAKU(0x29, 0);
+const ScanCode BACKSLASH(0x73, 0);
 const ScanCode LSHIFT(0x2a, 0);
 const ScanCode RSHIFT(0x36, 0);
 const ScanCode E0RSHIFT(0x36, ScanCode::E0);	// the right Shift, to the hook
@@ -49,6 +51,8 @@ public:
 
 		addKey(L"A", A);
 		addKey(L"Caps", CAPS);
+		addKey(L"Zenkaku", ZENKAKU);
+		addKey(L"BackSlash", BACKSLASH);
 		addModifier(Modifier::Type_Shift, L"LShift", LSHIFT);
 		addModifier(Modifier::Type_Shift, L"RShift", RSHIFT);
 		addKey(L"E0RShift", E0RSHIFT);
@@ -59,8 +63,11 @@ public:
 		// what 109.mayu.rb does about the right Shift, and a common remap
 		substitute(L"E0RShift", L"LShift");
 		substitute(L"Caps", L"LControl");
+		substitute(L"BackSlash", L"RShift");	// 104on109.mayu.rb
 		global->addModifier(Modifier::Type_Shift, Keymap::AO_add,
 							Keymap::AM_normal, key(L"E0RShift"));
+		global->addModifier(Modifier::Type_Shift, Keymap::AO_add,
+							Keymap::AM_normal, key(L"BackSlash"));
 		global->addModifier(Modifier::Type_Control, Keymap::AO_add,
 							Keymap::AM_normal, key(L"Caps"));
 		m_setting->m_keymaps.adjustModifier(m_setting->m_keyboard);
@@ -247,6 +254,66 @@ void madeUpKeysAreIgnored()
 }
 
 
+/** With NumLock on and a Shift held, Windows releases that Shift around a key
+    of the numeric keypad and presses it again afterwards.  It presses the key
+    that is physically down, and takes the event for an injected one when an
+    injected one set it off, so the hook lets it pass. */
+void shiftPressedByWindows()
+{
+	{
+		Rig r;
+		r.type(E0RSHIFT, true);
+		r.pressOutside(RSHIFT);
+		ENGINE_CHECK(r.type(E0RSHIFT, false) ==
+					 (Sent{ "key 36 up", "key 2a up" }),
+					 "both go up with the key");
+		ENGINE_CHECK(r.logged(OUTSIDE), "and the log tells");
+		ENGINE_CHECK(!r.isDown(LSHIFT) && !r.isDown(RSHIFT), "nothing is left");
+		ENGINE_CHECK(r.type(A, true) == Sent{ "key 1e down" },
+					 "the next key is a plain one");
+	}
+	{
+		Rig r;
+		r.type(E0RSHIFT, true);
+		r.pressOutside(RSHIFT);
+		ENGINE_CHECK(r.type(E0RSHIFT, true) ==
+					 (Sent{ "key 2a down", "key 36 up" }),
+					 "a repeat of the key is enough");
+		ENGINE_CHECK(r.isDown(LSHIFT), "what it stands for stays down");
+		ENGINE_CHECK(r.type(E0RSHIFT, false) == Sent{ "key 2a up" },
+					 "until it is released");
+	}
+	{
+		// a Shift that goes out as itself is the one Windows presses again
+		Rig r;
+		r.type(LSHIFT, true);
+		r.pressOutside(LSHIFT);
+		ENGINE_CHECK(r.type(LSHIFT, true) == Sent{ "key 2a down" },
+					 "it repeats as usual");
+		ENGINE_CHECK(r.type(LSHIFT, false) == Sent{ "key 2a up" },
+					 "and is released once");
+		ENGINE_CHECK(!r.logged(OUTSIDE), "nothing is corrected");
+	}
+}
+
+
+/** The OS never sees an NLS key go up, so it has it down for good.  That says
+    nothing about the key. */
+void nlsKeysAreLeftAlone()
+{
+	Rig r;
+	r.m_setting->m_nlsKeys = { 0x29, 0x3a };
+	r.pressOutside(ZENKAKU);
+	ENGINE_CHECK(r.type(ZENKAKU, true) == Sent{ "key 29 down" }, "press");
+	ENGINE_CHECK(r.type(ZENKAKU, false) == Sent{ "key 29 up" }, "release");
+	r.pressOutside(CAPS);
+	ENGINE_CHECK(r.type(CAPS, true) == Sent{ "key 1d down" },
+				 "one that stands for another key");
+	ENGINE_CHECK(r.type(CAPS, false) == Sent{ "key 1d up" }, "its release");
+	ENGINE_CHECK(!r.logged(OUTSIDE), "nothing is corrected");
+}
+
+
 /// the engine holds the key down on behalf of another one
 void keysInUseAreLeftAlone()
 {
@@ -256,6 +323,15 @@ void keysInUseAreLeftAlone()
 	r.type(LCONTROL, false);
 	ENGINE_CHECK(!r.logged(OUTSIDE),
 				 "a Control the engine itself pressed is not from outside");
+
+	// the same while the key itself is seen to be held
+	r.type(BACKSLASH, true);
+	ENGINE_CHECK(r.isDown(RSHIFT), "the right Shift is down for BackSlash");
+	r.type(E0RSHIFT, true);
+	ENGINE_CHECK(r.type(E0RSHIFT, false) == Sent{ "key 2a up" },
+				 "only what the key stands for goes up");
+	ENGINE_CHECK(r.isDown(RSHIFT) && !r.logged(OUTSIDE),
+				 "the other right Shift stays down");
 }
 
 
@@ -342,6 +418,8 @@ void runStuckKeyTests()
 	menusStayClosed();
 	repeatOfAKeyPressedOutside();
 	madeUpKeysAreIgnored();
+	shiftPressedByWindows();
+	nlsKeysAreLeftAlone();
 	keysInUseAreLeftAlone();
 	releaseTheOsThrewAway();
 	deliveredReleaseIsForgotten();

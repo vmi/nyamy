@@ -1550,9 +1550,11 @@ void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
 	const ScanCode scanCode(i_kid->MakeCode, i_kid->Flags & ScanCode::E0E1);
 	// Neither the mouse, nor the Shift and Control that Windows makes up
 	// (0x22a around the numeric keypad, 0x21d for AltGr).  Nobody presses
-	// those, and the key they resemble may well be in use.
-	const bool isRealKey =
-		!(i_kid->Flags & KEYBOARD_INPUT_DATA::E1) && i_kid->MakeCode <= 0xff;
+	// those, and the key they resemble may well be in use.  Nor an NLS key:
+	// the OS does not see one go up, and has it down for good.
+	const bool isVerifiable =
+		!(i_kid->Flags & KEYBOARD_INPUT_DATA::E1) && i_kid->MakeCode <= 0xff &&
+		!s->isNlsKey(i_kid->MakeCode, i_kid->Flags);
 	// before resyncKeyStates(): what that one releases has yet to be checked,
 	// and has to be left for the next key event
 	resendLostReleases(scanCode, !(i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK));
@@ -1579,15 +1581,20 @@ void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
 	bool isPhysicallyPressed
 	= !(m_inputKey.getScanCodes()[0].m_flags & ScanCode::BREAK);
 
-	// The OS can hold a key down that this engine neither pressed nor saw
-	// pressed: the press got there without passing through the hook, which is
-	// not called while an elevated window or a secure desktop is in the
-	// foreground, and is skipped when it is slow to answer.  The hook did
-	// swallow the release, though, so the OS will not see one unless it is
-	// sent from here.  That comes before anything the release sets off, which
-	// is not meant to be modified by the stuck key.
+	// The OS can hold a key down that this engine did not press.
+	// - The press got there without passing through the hook, which is not
+	//   called while an elevated window or a secure desktop is in the
+	//   foreground, and is skipped when it is slow to answer.
+	// - Windows pressed it.  It takes a Shift away around a key of the numeric
+	//   keypad and then presses the one that is physically down, whatever that
+	//   one stands for here.  The hook lets this pass for an injected event.
+	//   The key itself has been seen pressed then, so m_isPressed tells
+	//   nothing.
+	// The hook does swallow the release, though, so the OS will not see one
+	// unless it is sent from here.  That comes before anything the release
+	// sets off, which is not meant to be modified by the stuck key.
 	const bool isPressedOutside =
-		isRealKey && !(c.m_mkey.m_key && c.m_mkey.m_key->m_isPressed) &&
+		isVerifiable &&
 		m_osInput.keyState(scanCode) == OsInput::KeyState::Down &&
 		!isHeldOnWin32(scanCode);
 	static const wchar_t pressedOutside[] = L"(pressed outside, released)";
