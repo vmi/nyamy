@@ -382,6 +382,8 @@ private:
                                                     on win32 ? */
 	std::atomic<bool> m_resyncForceRequested;	/** force resyncKeyStates
                                                     on next handler wakeup */
+	Key m_inputKey;				/** scan codes of the key event so
+                                                    far; some keys take several */
 	Key *m_lastGeneratedKey;			/// last generated key
 	Key *m_lastPressedKey[2];			/// last pressed key
 	ModifiedKey m_oneShotKey;			/// one shot key
@@ -483,6 +485,12 @@ private:
 	static unsigned int WINAPI keyboardHandler(void *i_this);
 	///
 	void keyboardHandler();
+
+	/** Process one key event.  Engine thread only, with m_mutex held once.
+
+	    Split out of keyboardHandler() so that it can be exercised without the
+	    engine thread and without a foreground window. */
+	void handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid);
 
 	/// activate a Setting.  Engine thread only, called at an event boundary.
 	void applySetting(std::shared_ptr<Setting> i_setting);
