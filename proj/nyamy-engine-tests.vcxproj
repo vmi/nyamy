@@ -103,6 +103,7 @@
     <ClCompile Include="..\tests\engine\test_sticky_notice.cpp" />
     <ClCompile Include="..\tests\engine\test_log_format.cpp" />
     <ClCompile Include="..\tests\engine\test_input_queue.cpp" />
+    <ClCompile Include="..\tests\engine\test_os_input.cpp" />
     <!-- no OS hook is installed from here; shared with nyamy-scripter-tests -->
     <ClCompile Include="..\tests\scripter\hook_stub.cpp" />
     <!-- what they test, and what it needs to link -->
@@ -130,6 +131,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\tests\engine\engine_test.h" />
+    <ClInclude Include="..\tests\engine\fake_os_input.h" />
     <ClInclude Include="..\engine.h" />
   </ItemGroup>
   <ItemGroup>

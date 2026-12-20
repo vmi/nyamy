@@ -28,6 +28,7 @@
 #include "target.h"
 #include "windowstool.h"
 #include "vk2tchar.h"
+#include "win32_input.h"
 #include <process.h>
 #include <time.h>
 #include <commctrl.h>
@@ -96,6 +97,7 @@ class Mayu
 
 	bool m_isSettingDialogOpened;			/// is setting dialog opened ?
 
+	Win32Input m_osInput;			/// what m_engine sends input through
 	Engine m_engine;				/// engine
 	std::unique_ptr<ScripterManager> m_scripter;	/// scripter subprocess manager
 
@@ -1133,7 +1135,7 @@ public:
 			m_isSettingDialogOpened(false),
 			m_sessionState(0),
 			m_logBuffer(readLogMaxChars()),
-			m_engine(m_log) {
+			m_engine(m_log, m_osInput) {
 
 		// addSessionId(): mailslot names live in \Device\Mailslot, which has
 		// no per session split of its own, so without it a second logged on

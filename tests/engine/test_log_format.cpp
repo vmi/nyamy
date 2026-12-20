@@ -489,11 +489,12 @@ class Rig
 {
 public:
 	womsgstream m_log;
+	FakeOsInput m_input;
 	Engine m_engine;
 
 	///
 	explicit Rig(LogLevel i_threshold = LogLevel::Debug)
-			: m_log(WM_APP), m_engine(m_log) {
+			: m_log(WM_APP), m_engine(m_log, m_input) {
 		m_log.setThreshold(i_threshold);
 		write(&m_log, LogLevel::Error, L"start");
 		takeLog(&m_log);

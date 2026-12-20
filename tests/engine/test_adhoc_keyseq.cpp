@@ -27,7 +27,8 @@ AdHocKeySeq makeItem(const std::shared_ptr<Setting> &i_origin)
 void anItemRunsWhenThereIsAKeymap()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	std::shared_ptr<Setting> setting = makeGlobalSetting();
 	EngineTestAccess::applySetting(&engine, setting);
 
@@ -46,7 +47,8 @@ void anItemRunsWhenThereIsAKeymap()
 void anItemIsDroppedWhenTheThreadHasNoKeymap()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	std::shared_ptr<Setting> setting = makeGlobalSetting();
 	EngineTestAccess::applySetting(&engine, setting);
 
@@ -72,7 +74,8 @@ void anItemIsDroppedWhenTheThreadHasNoKeymap()
 void anItemFromAnOlderSettingIsDropped()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	std::shared_ptr<Setting> older = makeGlobalSetting();
 	std::shared_ptr<Setting> current = makeGlobalSetting();
 	EngineTestAccess::applySetting(&engine, current);
@@ -91,7 +94,8 @@ void anItemFromAnOlderSettingIsDropped()
 void anItemIsDroppedSilentlyWithoutASetting()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 
 	const wchar_t *reason = NULL;
 	ENGINE_CHECK(!EngineTestAccess::canRunAdHocKeySeq(
@@ -106,7 +110,8 @@ void anItemIsDroppedSilentlyWithoutASetting()
 void anEmptyItemIsDroppedSilently()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	std::shared_ptr<Setting> setting = makeGlobalSetting();
 	EngineTestAccess::applySetting(&engine, setting);
 

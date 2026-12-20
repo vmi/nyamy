@@ -9,11 +9,11 @@
 // the second one waiting for the next key, or lose it, or read it twice.
 //
 // These run the real engine thread through Engine::start().  The hooks are
-// stubs here, so nothing is installed - but a key event the engine thread
-// processes goes out through SendInput.  So no KEYBOARD_INPUT_DATA is queued
-// here, and the engine runs in log mode with no Setting: a key event made up
-// out of an empty queue is then written to the log instead of reaching the
-// desktop.  What is queued are ad-hoc key sequences, which without a Setting
+// stubs and the OS input is a fake, so nothing is installed and nothing
+// reaches the desktop.  No KEYBOARD_INPUT_DATA is queued here, and the engine
+// runs in log mode with no Setting: a key event made up out of an empty queue
+// is then written to the log, which is where the tests look for it.  What is
+// queued are ad-hoc key sequences, which without a Setting
 // are dropped without a word as soon as they are taken.  Each one holds a
 // reference to a token, whose use count therefore says how many are still in
 // the queue.
@@ -156,7 +156,8 @@ private:
 void theQueueIsLeftAloneWhileLocked()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	engine.enableLogMode();
 	std::shared_ptr<Setting> token = std::make_shared<Setting>();
 	RunningEngine running(&engine);
@@ -184,7 +185,8 @@ void theQueueIsLeftAloneWhileLocked()
 void aWakeUpWithNothingQueuedMakesNoKeyEvent()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	engine.enableLogMode();
 	std::shared_ptr<Setting> token = std::make_shared<Setting>();
 	{
@@ -210,7 +212,8 @@ void aWakeUpWithNothingQueuedMakesNoKeyEvent()
 void theLockIsFreeWhileTheEngineWaits()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	engine.enableLogMode();
 	std::shared_ptr<Setting> token = std::make_shared<Setting>();
 	RunningEngine running(&engine);
@@ -239,7 +242,8 @@ void theLockIsFreeWhileTheEngineWaits()
 void theEngineThreadStops()
 {
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	engine.enableLogMode();
 	std::shared_ptr<Setting> token = std::make_shared<Setting>();
 	RunningEngine running(&engine);
@@ -259,7 +263,8 @@ void itemsArrivingTogetherAreAllTaken()
 	const int kRounds = 3000;
 	const DWORD kRoundTimeoutMillisec = 500;
 	womsgstream log(WM_APP);
-	Engine engine(log);
+	FakeOsInput input;
+	Engine engine(log, input);
 	engine.enableLogMode();
 	std::shared_ptr<Setting> token = std::make_shared<Setting>();
 	int failedRound = -1;

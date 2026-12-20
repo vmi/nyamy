@@ -1278,31 +1278,8 @@ void Engine::funcVK(FunctionParam *i_param, VKey i_vkey)
 	bool isUp       = !i_param->m_isPressed && !!(key & VKey_released);
 	bool isDown     = i_param->m_isPressed && !!(key & VKey_pressed);
 
-	if (vkey == VK_LBUTTON && isDown)
-		mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-	else if (vkey == VK_LBUTTON && isUp)
-		mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-	else if (vkey == VK_MBUTTON && isDown)
-		mouse_event(MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0, 0);
-	else if (vkey == VK_MBUTTON && isUp)
-		mouse_event(MOUSEEVENTF_MIDDLEUP, 0, 0, 0, 0);
-	else if (vkey == VK_RBUTTON && isDown)
-		mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0);
-	else if (vkey == VK_RBUTTON && isUp)
-		mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
-	else if (vkey == VK_XBUTTON1 && isDown)
-		mouse_event(MOUSEEVENTF_XDOWN, 0, 0, XBUTTON1, 0);
-	else if (vkey == VK_XBUTTON1 && isUp)
-		mouse_event(MOUSEEVENTF_XUP, 0, 0, XBUTTON1, 0);
-	else if (vkey == VK_XBUTTON2 && isDown)
-		mouse_event(MOUSEEVENTF_XDOWN, 0, 0, XBUTTON2, 0);
-	else if (vkey == VK_XBUTTON2 && isUp)
-		mouse_event(MOUSEEVENTF_XUP, 0, 0, XBUTTON2, 0);
-	else if (isUp || isDown)
-		keybd_event(vkey,
-					static_cast<BYTE>(MapVirtualKey(vkey, 0)),
-					(isExtended ? KEYEVENTF_EXTENDEDKEY : 0) |
-					(i_param->m_isPressed ? 0 : KEYEVENTF_KEYUP), 0);
+	if (isUp || isDown)
+		m_osInput.sendVirtualKey(vkey, isExtended, isDown);
 }
 
 // wait
@@ -1887,12 +1864,14 @@ void Engine::funcMouseMove(FunctionParam *i_param, int i_dx, int i_dy)
 	if (!i_param->m_isPressed)
 		return;
 	POINT pt;
-	GetCursorPos(&pt);
+	if (!m_osInput.cursorPos(&pt))
+		return;
 	// the config states the step in 96 dpi pixels, so that one setting covers
 	// the same apparent distance on every monitor
 	UINT dpi = dpiForPoint(pt);
-	SetCursorPos(pt.x + scaleFromLogical(i_dx, dpi),
-				 pt.y + scaleFromLogical(i_dy, dpi));
+	pt.x += scaleFromLogical(i_dx, dpi);
+	pt.y += scaleFromLogical(i_dy, dpi);
+	m_osInput.moveCursor(pt);
 }
 
 // send a mouse-wheel-message to Windows
@@ -1900,7 +1879,7 @@ void Engine::funcMouseWheel(FunctionParam *i_param, int i_delta)
 {
 	if (!i_param->m_isPressed)
 		return;
-	mouse_event(MOUSEEVENTF_WHEEL, 0, 0, i_delta, 0);
+	m_osInput.sendWheel(WheelAxis::Vertical, i_delta);
 }
 
 // convert the contents of the Clipboard to upper case
@@ -2345,7 +2324,7 @@ void Engine::funcPlugIn(FunctionParam *i_param,
 void Engine::funcMouseHook(FunctionParam *i_param,
 						   MouseHookType i_hookType, int i_hookParam)
 {
-	GetCursorPos(&g_hookData->m_mousePos);
+	m_osInput.cursorPos(&g_hookData->m_mousePos);
 	g_hookData->m_mouseHookType = i_hookType;
 	g_hookData->m_mouseHookParam = i_hookParam;
 
