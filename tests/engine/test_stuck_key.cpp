@@ -27,6 +27,7 @@ const ScanCode E0RSHIFT(0x36, ScanCode::E0);	// the right Shift, to the hook
 const ScanCode LCONTROL(0x1d, 0);
 const ScanCode LALT(0x38, 0);
 const ScanCode LWIN(0x5b, ScanCode::E0);
+const ScanCode HOME(0x47, ScanCode::E0);
 
 
 /// an engine with a small keyboard, and an OS that keeps track of its keys
@@ -53,6 +54,7 @@ public:
 		addKey(L"Caps", CAPS);
 		addKey(L"Zenkaku", ZENKAKU);
 		addKey(L"BackSlash", BACKSLASH);
+		addKey(L"Home", HOME);
 		addModifier(Modifier::Type_Shift, L"LShift", LSHIFT);
 		addModifier(Modifier::Type_Shift, L"RShift", RSHIFT);
 		addKey(L"E0RShift", E0RSHIFT);
@@ -424,6 +426,36 @@ void undefinedKeysAreLogged()
 }
 
 
+/** A Shift is pressed and released to keep the release of a lone Alt from
+    opening a menu.  One that is in use has to stay down. */
+void dummyShiftLeavesAShiftInUseAlone()
+{
+	for (const ScanCode &shift : { LSHIFT, BACKSLASH }) {
+		Rig r;
+		ModifiedKey from(r.key(L"A")), to(r.key(L"Home"));
+		from.m_modifier.press(Modifier::Type_Shift);
+		from.m_modifier.press(Modifier::Type_Alt);
+		to.m_modifier.press(Modifier::Type_Shift);
+		to.m_modifier.press(Modifier::Type_Control);
+		for (int i = Modifier::Type_NumLock; i != Modifier::Type_end; ++ i)
+			from.m_modifier.dontcare(static_cast<Modifier::Type>(i));
+		const_cast<Keymap *>(EngineTestAccess::currentKeymap(&r.m_engine))
+		->addAssignment(from, r.m_setting->m_keySeqs.add(
+							KeySeq(L"").add(ActionKey(to))));
+
+		const ScanCode out = (shift == BACKSLASH) ? RSHIFT : LSHIFT;
+		const std::string name = (shift == BACKSLASH) ? "key 36" : "key 2a";
+		r.type(shift, true);
+		r.type(LALT, true);
+		ENGINE_CHECK(r.type(A, true) ==
+					 (Sent{ name + " down", "key 38 up", "key 1d down",
+							"key E0-47 down" }),
+					 "S-A-A goes out as S-C-Home");
+		ENGINE_CHECK(r.isDown(out), "with the Shift down all the time");
+	}
+}
+
+
 } // namespace
 
 
@@ -441,4 +473,5 @@ void runStuckKeyTests()
 	deliveredReleaseIsForgotten();
 	releaseThatCouldNotBeChecked();
 	undefinedKeysAreLogged();
+	dummyShiftLeavesAShiftInUseAlone();
 }

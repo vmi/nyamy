@@ -554,8 +554,20 @@ void Engine::generateModifierEvents(const Modifier &i_mod)
 							mods2 = &s->m_keyboard.getModifiers(
 									   Modifier::Type_Control);
 						if (0 < mods2->size()) {
-							generateKeyEvent(mods2->front(), true, false);
-							generateKeyEvent(mods2->front(), false, false);
+							// One that is in use already has been seen to
+							// above and must not go up.  Pressing it once more
+							// is just as good: all it takes is a key event.
+							Keyboard::Mods::iterator inUse = std::find_if(
+								mods2->begin(), mods2->end(),
+								[](const Key *i_key) {
+									return i_key->m_isPressedOnWin32;
+								});
+							if (inUse != mods2->end()) {
+								generateKeyEvent(*inUse, true, false);
+							} else {
+								generateKeyEvent(mods2->front(), true, false);
+								generateKeyEvent(mods2->front(), false, false);
+							}
 						}
 						break;
 					}
