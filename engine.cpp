@@ -988,6 +988,52 @@ void Engine::resyncKeyStates(bool i_force)
 }
 
 
+// let go of every key and forget what was pressed
+void Engine::releaseAllKeys()
+{
+	Lock lock(this);
+	auto s = m_setting.load(std::memory_order_acquire);
+	if (!s)
+		return;
+
+	LogBlock block(m_log);
+	bool isFirst = true;
+	for (Keyboard::KeyIterator i = s->m_keyboard.getKeyIterator(); *i; ++ i) {
+		Key *key = *i;
+		if (!key->m_isPressed && !key->m_isPressedOnWin32)
+			continue;
+		if (isFirst && m_log.wouldLog(LogLevel::Debug)) {
+			block.open(LogLevel::Debug);
+			logNote(LogLevel::Debug, L"disabled, all keys released");
+		}
+		isFirst = false;
+
+		// A key that is held down and stands for itself is left to its own
+		// release, which goes straight to the OS from here on.
+		if (key->m_isPressedOnWin32 && !key->m_isPressed)
+			generateKeyEvent(key, false, true);
+		key->m_isPressed = false;
+		key->m_isPressedOnWin32 = false;
+		key->m_isPressedByAssign = false;
+	}
+	m_currentKeyPressCount = 0;
+	m_currentKeyPressCountOnWin32 = 0;
+	m_oneShotKey.m_key = NULL;
+	m_lastGeneratedKey = NULL;
+	updateLastPressedKey(NULL);
+}
+
+
+// do what other threads have asked for
+void Engine::handleRequests()
+{
+	if (m_releaseAllRequested.exchange(false))
+		releaseAllKeys();
+	if (m_resyncForceRequested.exchange(false))
+		resyncKeyStates(true);
+}
+
+
 // does this engine itself hold the key down on Win32 ?
 bool Engine::isHeldOnWin32(const ScanCode &i_scanCode) const
 {
@@ -1495,10 +1541,10 @@ void Engine::keyboardHandler()
 				// would let a request between the check and ResetEvent be
 				// deferred until the next key event
 				ResetEvent(m_readEvent);
-				if (m_resyncForceRequested.exchange(false)) {
+				if (hasRequests()) {
 					// it takes m_mutex, which is never taken under this one
 					ReleaseMutex(m_queueMutex);
-					resyncKeyStates(true);
+					handleRequests();
 					WaitForSingleObject(m_queueMutex, INFINITE);
 				}
 				continue;
@@ -1515,10 +1561,9 @@ void Engine::keyboardHandler()
 		}
 		ReleaseMutex(m_queueMutex);
 
-		// a resync request may be consumed here instead of in the empty
-		// branch above when key events arrive together with the request
-		if (m_resyncForceRequested.exchange(false))
-			resyncKeyStates(true);
+		// a request may be consumed here instead of in the empty branch above
+		// when key events arrive together with the request
+		handleRequests();
 
 		// The key event's log block ends with this round, and there are a
 		// good many ways out of it below.
@@ -1808,6 +1853,7 @@ Engine::Engine(womsgstream &i_log, OsInput &i_osInput)
 		m_currentKeyPressCount(0),
 		m_currentKeyPressCountOnWin32(0),
 		m_resyncForceRequested(false),
+		m_releaseAllRequested(false),
 		m_lastGeneratedKey(NULL),
 		m_oneShotRepeatableRepeatCount(0),
 		m_isPrefix(false),
@@ -2204,6 +2250,19 @@ void Engine::unlocked()
 	// re-checks the flag after ResetEvent, cannot miss the request
 	m_resyncForceRequested.store(true);
 	SetEvent(m_readEvent);
+}
+
+
+// enable/disable engine
+void Engine::enable(bool i_isEnabled)
+{
+	// the hook goes by this flag, so it has to change right away
+	m_isEnabled = i_isEnabled;
+	if (!i_isEnabled) {
+		// store the flag before SetEvent; see unlocked()
+		m_releaseAllRequested.store(true);
+		SetEvent(m_readEvent);
+	}
 }
 
 void Engine::checkShow(HWND i_hwnd) {

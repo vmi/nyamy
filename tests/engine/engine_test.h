@@ -275,6 +275,11 @@ public:
 		io_engine->resyncKeyStates(i_force);
 	}
 
+	/// what the engine thread does about the requests of other threads
+	static void handleRequests(Engine *io_engine) {
+		io_engine->handleRequests();
+	}
+
 	///
 	static void funcVK(Engine *io_engine, VKey i_vkey, bool i_isPressed) {
 		FunctionParam param{};

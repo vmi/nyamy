@@ -390,6 +390,8 @@ private:
                                                     on win32 ? */
 	std::atomic<bool> m_resyncForceRequested;	/** force resyncKeyStates
                                                     on next handler wakeup */
+	std::atomic<bool> m_releaseAllRequested;	/** releaseAllKeys() on next
+                                                    handler wakeup */
 	/** Modifier keys released by this engine, where the OS has not been seen
 	    to follow; see injectRelease().  Scan codes rather than keys, so that
 	    they outlive a change of the Setting. */
@@ -594,6 +596,14 @@ private:
 
 	/// drop pressed-key marks that no longer match the OS key state
 	void resyncKeyStates(bool i_force);
+	/// let go of every key and forget what was pressed
+	void releaseAllKeys();
+	/// is there anything for handleRequests() to do ?
+	bool hasRequests() const {
+		return m_releaseAllRequested || m_resyncForceRequested;
+	}
+	/// do what other threads have asked for.  Engine thread, without m_mutex
+	void handleRequests();
 
 	/// does this engine itself hold the key down on Win32 ?
 	bool isHeldOnWin32(const ScanCode &i_scanCode) const;
@@ -910,13 +920,13 @@ public:
 		m_isLogMode = false;
 	}
 
-	/// enable/disable engine
-	void enable(bool i_isEnabled = true) {
-		m_isEnabled = i_isEnabled;
-	}
+	/** enable/disable engine.  Disabling it also lets go of the keys it holds
+	    down and starts it over with no key pressed: from then on it does not
+	    see any of them released. */
+	void enable(bool i_isEnabled = true);
 	///
 	void disable() {
-		m_isEnabled = false;
+		enable(false);
 	}
 	///
 	bool getIsEnabled() const {

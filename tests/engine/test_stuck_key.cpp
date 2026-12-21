@@ -100,6 +100,13 @@ public:
 		return m_input.keyState(i_scanCode) == KeyState::Down;
 	}
 
+	/// the engine is paused, or put back to work
+	Sent enable(bool i_isEnabled) {
+		m_engine.enable(i_isEnabled);
+		EngineTestAccess::handleRequests(&m_engine);
+		return m_input.takeSent();
+	}
+
 	/// does the log written since the last call have this in it ?
 	bool logged(const wchar_t *i_text) {
 		return logHas(takeLog(&m_log), i_text);
@@ -593,6 +600,48 @@ void pauseIsNotNumLock()
 }
 
 
+/** While the engine is disabled the keys go past it, their releases too.  What
+    it pressed itself has nobody else to release it. */
+void disablingLetsGoOfTheKeys()
+{
+	{
+		Rig r;
+		r.type(BACKSLASH, true);
+		ENGINE_CHECK(r.enable(false) == Sent{ "key 36 up" },
+					 "what BackSlash stands for goes up");
+		ENGINE_CHECK(r.enable(true).empty(), "enabling sends nothing");
+		takeLog(&r.m_log);
+		ENGINE_CHECK(r.type(A, true) == Sent{ "key 1e down" },
+					 "the next key is a plain one");
+		r.type(A, false);
+		ENGINE_CHECK(r.logged(L"No key is pressed"), "the count is back at zero");
+	}
+	{
+		// held down and passed on as itself: its own release will do
+		Rig r;
+		r.type(LSHIFT, true);
+		ENGINE_CHECK(r.enable(false).empty() && r.isDown(LSHIFT),
+					 "a key that is held stays down");
+		r.m_input.setKeyState(LSHIFT, KeyState::Up);
+		r.enable(true);
+		ENGINE_CHECK(r.type(A, true) == Sent{ "key 1e down" },
+					 "and is not pressed again later");
+	}
+	{
+		// one whose release never came, for whatever reason
+		Rig r;
+		r.type(CAPS, true);
+		r.type(A, true);
+		r.type(A, false);
+		r.enable(false);
+		r.enable(true);
+		ENGINE_CHECK(!r.isDown(LCONTROL) &&
+					 r.type(A, true) == Sent{ "key 1e down" },
+					 "disabling is a way out of a stuck key");
+	}
+}
+
+
 } // namespace
 
 
@@ -617,4 +666,5 @@ void runStuckKeyTests()
 	pressedOutsideAsAnotherVirtualKey();
 	keypadKeysHaveTwoVirtualKeys();
 	pauseIsNotNumLock();
+	disablingLetsGoOfTheKeys();
 }
