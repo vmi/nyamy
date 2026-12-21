@@ -384,6 +384,37 @@ static bool isMouseButtonKey(const Key *i_key)
 }
 
 
+/*  Pause sends E1-0x1d 0x45, and that is how the keyboard definitions have it.
+    The keyboard hook reports it as 0x45 alone, which is NumLock, so there it
+    has to be told by the virtual key.  Nor does SendInput() know it by scan
+    codes: E1-0x1d comes out as the left Control and 0x45 as NumLock.  */
+
+///
+static bool isPause(const KEYBOARD_INPUT_DATA &i_kid)
+{
+	return i_kid.Reserved == VK_PAUSE && i_kid.MakeCode == 0x45 &&
+		!(i_kid.Flags & KEYBOARD_INPUT_DATA::E0E1);
+}
+
+
+///
+static bool isPauseKey(const Key *i_key)
+{
+	return i_key->getScanCodesSize() == 2 &&
+		i_key->getScanCodes()[0] == ScanCode(0x1d, ScanCode::E1) &&
+		i_key->getScanCodes()[1] == ScanCode(0x45, 0);
+}
+
+
+/// add the scan codes the keyboard definitions have for a key event
+static void addScanCodes(Key *io_key, const KEYBOARD_INPUT_DATA &i_kid)
+{
+	if (isPause(i_kid))
+		io_key->addScanCode(ScanCode(0x1d, i_kid.Flags | ScanCode::E1));
+	io_key->addScanCode(ScanCode(i_kid.MakeCode, i_kid.Flags));
+}
+
+
 /// Is this one of the modifier keys of Windows, as defmod lists them ?
 static bool isBasicModifierKey(Keyboard *i_keyboard, const Key *i_key)
 {
@@ -449,7 +480,9 @@ void Engine::generateKeyEvent(Key *i_key, bool i_doPress, bool i_isByAssign)
 									 isBasicModifierKey(&s->m_keyboard, i_key);
 			KEYBOARD_INPUT_DATA kid = { 0, 0, 0, 0, 0 };
 			const ScanCode *sc = i_key->getScanCodes();
-			for (size_t i = 0; i < i_key->getScanCodesSize(); ++ i) {
+			if (isPauseKey(i_key))
+				m_osInput.sendVirtualKey(VK_PAUSE, false, i_doPress);
+			else for (size_t i = 0; i < i_key->getScanCodesSize(); ++ i) {
 				if (doesConfirm) {
 					injectRelease(sc[i]);
 					continue;
@@ -802,6 +835,10 @@ void Engine::injectInput(const KEYBOARD_INPUT_DATA *i_kid)
 {
 	const bool doPress = !(i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK);
 
+	if (isPause(*i_kid)) {
+		m_osInput.sendVirtualKey(VK_PAUSE, false, doPress);
+		return;
+	}
 	if (!(i_kid->Flags & KEYBOARD_INPUT_DATA::E1)) {
 		m_osInput.sendKey(ScanCode(i_kid->MakeCode, i_kid->Flags), doPress);
 		return;
@@ -1151,6 +1188,20 @@ unsigned int Engine::keyboardDetour(KBDLLHOOKSTRUCT *i_kid)
 		// SendInput() does not know E0-0x45 for a key at all.
 		const bool isNumLock =
 			i_kid->vkCode == VK_NUMLOCK && i_kid->scanCode == 0x45;
+		// Pause sends two codes, and this hook is called at the first one.  A
+		// key that is injected before the second one makes Windows forget the
+		// first, and the second is then a NumLock nobody pressed.
+		const bool isRelease = !!(i_kid->flags & LLKHF_UP);
+		if (i_kid->vkCode == VK_PAUSE) {
+			m_pauseEvent = { true, isRelease, i_kid->time };
+		} else if (isNumLock) {
+			const bool isRestOfPause = m_pauseEvent.m_isPending &&
+				m_pauseEvent.m_isRelease == isRelease &&
+				i_kid->time - m_pauseEvent.m_time < 50;
+			m_pauseEvent.m_isPending = false;
+			if (isRestOfPause)
+				return 1;
+		}
 		if ((i_kid->flags & LLKHF_EXTENDED) && !isNumLock) {
 			kid.Flags |= KEYBOARD_INPUT_DATA::E0;
 		}
@@ -1536,7 +1587,7 @@ void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
 			!m_isEnabled) {	// disabled
 		if (m_isLogMode) {
 			Key key2;
-			key2.addScanCode(ScanCode(i_kid->MakeCode, i_kid->Flags));
+			addScanCodes(&key2, *i_kid);
 			outputInputToLog(&key2, ModifiedKey(), LogLevel::Info);
 			if (i_kid->Flags & KEYBOARD_INPUT_DATA::E1) {
 				// through mouse event even if log mode
@@ -1588,7 +1639,7 @@ void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
 	c.m_i = m_currentFocusOfThread->m_keymaps.begin();
 
 	// search key
-	m_inputKey.addScanCode(ScanCode(i_kid->MakeCode, i_kid->Flags));
+	addScanCodes(&m_inputKey, *i_kid);
 	c.m_mkey = s->m_keyboard.searchKey(m_inputKey);
 	if (!c.m_mkey.m_key) {
 		c.m_mkey.m_key = s->m_keyboard.searchPrefixKey(m_inputKey);
@@ -1735,6 +1786,7 @@ Engine::Engine(womsgstream &i_log, OsInput &i_osInput)
 		m_hwndAssocWindow(NULL),
 		m_osInput(i_osInput),
 		m_setting(std::shared_ptr<Setting>{}),
+		m_pauseEvent(),
 		m_buttonsPressed(0),
 		m_dragging(false),
 		m_dragButton(0),

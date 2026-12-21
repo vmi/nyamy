@@ -28,6 +28,7 @@ const ScanCode LCONTROL(0x1d, 0);
 const ScanCode LALT(0x38, 0);
 const ScanCode LWIN(0x5b, ScanCode::E0);
 const ScanCode HOME(0x47, ScanCode::E0);
+const ScanCode NUMLOCK(0x45, 0);
 
 
 /// an engine with a small keyboard, and an OS that keeps track of its keys
@@ -55,6 +56,7 @@ public:
 		addKey(L"Zenkaku", ZENKAKU);
 		addKey(L"BackSlash", BACKSLASH);
 		addKey(L"Home", HOME);
+		addKey(L"NumLock", NUMLOCK);
 		addModifier(Modifier::Type_Shift, L"LShift", LSHIFT);
 		addModifier(Modifier::Type_Shift, L"RShift", RSHIFT);
 		addKey(L"E0RShift", E0RSHIFT);
@@ -553,6 +555,44 @@ void keypadKeysHaveTwoVirtualKeys()
 }
 
 
+
+/** The hook reports Pause by the second of its two codes, the one NumLock has
+    as well, and the OS takes that one for NumLock when it is sent. */
+void pauseIsNotNumLock()
+{
+	{
+		Rig r;
+		Key pause;
+		pause.addName(L"Pause");
+		pause.addScanCode(ScanCode(0x1d, ScanCode::E1));
+		pause.addScanCode(NUMLOCK);
+		r.m_setting->m_keyboard.addKey(pause);
+		takeLog(&r.m_log);
+		ENGINE_CHECK(r.type(NUMLOCK, true, VK_PAUSE) == Sent{ "vkey 13 down" },
+					 "Pause goes out as itself");
+		ENGINE_CHECK(r.logged(L"Pause (E1-0x1d 0x45)"), "and is logged so");
+		ENGINE_CHECK(r.type(NUMLOCK, false, VK_PAUSE) == Sent{ "vkey 13 up" },
+					 "its release too");
+		ENGINE_CHECK(r.type(NUMLOCK, true, VK_NUMLOCK) == Sent{ "key 45 down" },
+					 "NumLock is another key");
+		ENGINE_CHECK(r.type(NUMLOCK, false, VK_NUMLOCK) == Sent{ "key 45 up" },
+					 "from start to end");
+	}
+	{
+		Rig r;
+		ENGINE_CHECK(r.type(NUMLOCK, true, VK_PAUSE).empty(),
+					 "without a definition it is not taken for NumLock");
+		ENGINE_CHECK(r.logged(L"IN E1-0x1d 0x45"), "and the log tells");
+	}
+	{
+		Rig r;
+		r.m_engine.enable(false);
+		ENGINE_CHECK(r.type(NUMLOCK, true, VK_PAUSE) == Sent{ "vkey 13 down" },
+					 "nor while the engine only passes keys on");
+	}
+}
+
+
 } // namespace
 
 
@@ -576,4 +616,5 @@ void runStuckKeyTests()
 	theOsIsAskedForTheRightVirtualKey();
 	pressedOutsideAsAnotherVirtualKey();
 	keypadKeysHaveTwoVirtualKeys();
+	pauseIsNotNumLock();
 }

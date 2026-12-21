@@ -319,6 +319,14 @@ private:
 	      before it injects anything or takes m_mutex.  A hook kept waiting on
 	      it is a key that may time out and get past this engine. */
 	HANDLE m_queueMutex;
+	/** The Pause key event whose second half the keyboard hook may get to see
+	    as a NumLock: when it came and whether it was a release.  Only the
+	    keyboard hook thread touches it. */
+	struct PauseEvent {
+		bool m_isPending;
+		bool m_isRelease;
+		DWORD m_time;
+	} m_pauseEvent;
 	MSLLHOOKSTRUCT m_msllHookCurrent;
 	/** Mouse buttons the hook has seen pressed, as a bit per E1 scan code.
 	    One flag for every button was not enough: releasing any button cleared

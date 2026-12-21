@@ -343,11 +343,44 @@ void theVirtualKeyGoesAlong()
 	unlockQueue(&engine);
 }
 
+
+/** Pause sends two codes (E1-0x1d 0x45).  When an injected key gets in between
+    them, Windows takes the second one for a NumLock of its own. */
+void numLockOutOfThePauseKeyIsDropped()
+{
+	const DWORD numLock = LLKHF_EXTENDED;
+	womsgstream log(WM_APP);
+	FakeOsInput input;
+	Engine engine(log, input);
+	engine.enableLogMode();
+	RunningEngine running(&engine);
+	lockQueue(&engine, "the queue can be locked");
+	auto queued = [&engine]() {
+		return EngineTestAccess::queuedCount(&engine);
+	};
+
+	EngineTestAccess::hookKey(&engine, VK_PAUSE, 0x45, 0, 1000);
+	EngineTestAccess::hookKey(&engine, VK_NUMLOCK, 0x45, numLock, 1000);
+	ENGINE_CHECK(queued() == 1, "the press is that of Pause alone");
+	EngineTestAccess::hookKey(&engine, VK_PAUSE, 0x45, LLKHF_UP, 1080);
+	EngineTestAccess::hookKey(&engine, VK_NUMLOCK, 0x45, numLock | LLKHF_UP,
+							  1096);
+	ENGINE_CHECK(queued() == 2, "and so is the release");
+
+	EngineTestAccess::hookKey(&engine, VK_NUMLOCK, 0x45, numLock, 1097);
+	ENGINE_CHECK(queued() == 3, "NumLock is pressed after a release");
+	EngineTestAccess::hookKey(&engine, VK_PAUSE, 0x45, 0, 2000);
+	EngineTestAccess::hookKey(&engine, VK_NUMLOCK, 0x45, numLock, 2200);
+	ENGINE_CHECK(queued() == 5, "or some time after Pause");
+	unlockQueue(&engine);
+}
+
 } // namespace
 
 
 void runInputQueueTests()
 {
+	numLockOutOfThePauseKeyIsDropped();
 	theVirtualKeyGoesAlong();
 	numLockGoesByItsOwnScanCode();
 	theQueueIsLeftAloneWhileLocked();

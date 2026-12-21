@@ -251,6 +251,11 @@ public:
 		io_engine->m_inputLogBlock.close();
 	}
 
+	/// how many events are waiting; call with the queue locked
+	static size_t queuedCount(Engine *io_engine) {
+		return io_engine->m_inputQueue->size();
+	}
+
 	/// the virtual key of the key event queued last; call with the queue
 	/// locked and not empty
 	static USHORT lastQueuedVKey(Engine *io_engine) {
@@ -260,8 +265,8 @@ public:
 
 	/// one event, as Windows hands it to the low level keyboard hook
 	static void hookKey(Engine *io_engine, DWORD i_vkey, DWORD i_scanCode,
-						DWORD i_flags) {
-		KBDLLHOOKSTRUCT kid = { i_vkey, i_scanCode, i_flags, 0, 0 };
+						DWORD i_flags, DWORD i_time = 0) {
+		KBDLLHOOKSTRUCT kid = { i_vkey, i_scanCode, i_flags, i_time, 0 };
 		io_engine->keyboardDetour(&kid);
 	}
 

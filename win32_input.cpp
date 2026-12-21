@@ -240,7 +240,9 @@ bool Win32Input::sendVirtualKey(BYTE i_vkey, bool i_isExtended, bool i_doPress)
 		input.type = INPUT_KEYBOARD;
 		input.ki.wVk = i_vkey;
 		// one byte, as keybd_event() took it
-		input.ki.wScan =
+		// what an application is given for the Pause key, which has no scan
+		// code of its own to look up
+		input.ki.wScan = (i_vkey == VK_PAUSE) ? 0x45 :
 			static_cast<BYTE>(MapVirtualKey(i_vkey, MAPVK_VK_TO_VSC));
 		if (i_isExtended)
 			input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
