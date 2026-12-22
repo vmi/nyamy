@@ -1565,6 +1565,16 @@ void Engine::keyboardHandler()
 		// when key events arrive together with the request
 		handleRequests();
 
+		// What is sent for a Pause key would otherwise overtake the second of
+		// its two codes.  VK_PAUSE does no harm there, but a key that Pause
+		// has been assigned to makes the second code a NumLock.  This is to
+		// have it right as a rule; keyboardDetour() sees to the exceptions.
+		// Ahead of the lock, so that nobody has to wait along.
+		if (const KEYBOARD_INPUT_DATA *kid =
+				std::get_if<KEYBOARD_INPUT_DATA>(&event))
+			if (isPause(*kid))
+				m_osInput.waitForRestOfPause();
+
 		// The key event's log block ends with this round, and there are a
 		// good many ways out of it below.
 		struct InputBlockCloser {

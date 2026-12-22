@@ -102,6 +102,11 @@ public:
 	/// Turn the wheel: up or right when positive.
 	virtual bool sendWheel(WheelAxis i_axis, int i_delta) = 0;
 
+	/** Give the OS the time to take in the second of the two codes Pause sends;
+	    the keyboard hook is called at the first one.  About a millisecond, and
+	    no promise: the system may be slower than that. */
+	virtual void waitForRestOfPause() = 0;
+
 	/** Does the OS hold this key down ?  Of the flags only E0 counts.
 
 	    The OS keeps track of virtual keys, and which one a scan code stands for

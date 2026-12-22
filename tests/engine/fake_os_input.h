@@ -116,6 +116,10 @@ public:
 		return record(s.str());
 	}
 
+	void waitForRestOfPause() override {
+		record("wait");
+	}
+
 	KeyState keyState(const ScanCode &i_scanCode, BYTE i_vkey = 0) override {
 		std::lock_guard<std::mutex> lock(m_mutex);
 		auto v = m_vkeyStates.find(i_vkey);

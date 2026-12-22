@@ -14,6 +14,11 @@ class Win32Input : public OsInput
 public:
 	///
 	Win32Input();
+	///
+	~Win32Input() override;
+
+	Win32Input(const Win32Input &) = delete;
+	Win32Input &operator=(const Win32Input &) = delete;
 
 	bool sendKey(const ScanCode &i_scanCode, bool i_doPress) override;
 	bool sendVirtualKey(BYTE i_vkey, bool i_isExtended,
@@ -21,6 +26,7 @@ public:
 	bool sendButton(MouseButton i_button, bool i_doPress,
 					const POINT *i_dragFrom) override;
 	bool sendWheel(WheelAxis i_axis, int i_delta) override;
+	void waitForRestOfPause() override;
 	KeyState keyState(const ScanCode &i_scanCode, BYTE i_vkey = 0) override;
 	KeyState buttonState(MouseButton i_button) override;
 	bool isInjectionBlocked() override;
@@ -33,6 +39,8 @@ private:
 	    answer.  Only the mouse hook thread touches these. */
 	DWORD m_foregroundPid;
 	bool m_isBlocked;
+
+	HANDLE m_pauseTimer;	/// for waitForRestOfPause(); NULL without one
 };
 
 

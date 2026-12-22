@@ -193,10 +193,35 @@ static bool canInjectInto(DWORD i_pid)
 ///
 Win32Input::Win32Input()
 		: m_foregroundPid(0),
-		m_isBlocked(false)
+		m_isBlocked(false),
+		m_pauseTimer(CreateWaitableTimerEx(NULL, NULL,
+										   CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+										   SYNCHRONIZE | TIMER_MODIFY_STATE))
 {
 	// prime the one-time query so that the mouse hook never runs it
 	ownIntegrityLevel();
+}
+
+
+///
+Win32Input::~Win32Input()
+{
+	if (m_pauseTimer)
+		CloseHandle(m_pauseTimer);
+}
+
+
+///
+void Win32Input::waitForRestOfPause()
+{
+	// Not Sleep(), nor a plain timer: those go by the system clock tick, and
+	// could take 16 ms.  Windows before 10 1803 has no such timer, and goes
+	// without the wait.
+	LARGE_INTEGER due;
+	due.QuadPart = -10000;			// 1 ms, in units of 100 ns from now
+	if (m_pauseTimer &&
+			SetWaitableTimer(m_pauseTimer, &due, 0, NULL, NULL, FALSE))
+		WaitForSingleObject(m_pauseTimer, 20);
 }
 
 

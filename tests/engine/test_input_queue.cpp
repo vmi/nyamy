@@ -344,6 +344,34 @@ void theVirtualKeyGoesAlong()
 }
 
 
+/** What comes of a Pause key is sent once Windows has had the time to take in
+    all of it.  No other key is held up. */
+void onlyPauseIsHeldUp()
+{
+	womsgstream log(WM_APP);
+	FakeOsInput input;
+	Engine engine(log, input);
+	RunningEngine running(&engine);
+
+	EngineTestAccess::hookKey(&engine, 'A', 0x1e, 0);
+	EngineTestAccess::hookKey(&engine, VK_PAUSE, 0x45, 0);
+	EngineTestAccess::hookKey(&engine, VK_PAUSE, 0x45, LLKHF_UP);
+	EngineTestAccess::hookKey(&engine, 'A', 0x1e, LLKHF_UP);
+
+	const std::vector<std::string> expected = {
+		"key 1e down", "wait", "vkey 13 down", "wait", "vkey 13 up",
+		"key 1e up"
+	};
+	std::vector<std::string> sent;
+	for (DWORD start = GetTickCount();
+			sent.size() < expected.size() &&
+			GetTickCount() - start < kTimeoutMillisec; Sleep(1))
+		for (std::string &s : input.takeSent())
+			sent.push_back(std::move(s));
+	ENGINE_CHECK(sent == expected, "a wait ahead of Pause only");
+}
+
+
 /** Pause sends two codes (E1-0x1d 0x45).  When an injected key gets in between
     them, Windows takes the second one for a NumLock of its own. */
 void numLockOutOfThePauseKeyIsDropped()
@@ -381,6 +409,7 @@ void numLockOutOfThePauseKeyIsDropped()
 void runInputQueueTests()
 {
 	numLockOutOfThePauseKeyIsDropped();
+	onlyPauseIsHeldUp();
 	theVirtualKeyGoesAlong();
 	numLockGoesByItsOwnScanCode();
 	theQueueIsLeftAloneWhileLocked();
