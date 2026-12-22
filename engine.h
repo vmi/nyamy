@@ -319,6 +319,14 @@ private:
 	      before it injects anything or takes m_mutex.  A hook kept waiting on
 	      it is a key that may time out and get past this engine. */
 	HANDLE m_queueMutex;
+	/** The Pause key event whose second half the keyboard hook may get to see
+	    as a NumLock: when it came and whether it was a release.  Only the
+	    keyboard hook thread touches it. */
+	struct PauseEvent {
+		bool m_isPending;
+		bool m_isRelease;
+		DWORD m_time;
+	} m_pauseEvent;
 	MSLLHOOKSTRUCT m_msllHookCurrent;
 	/** Mouse buttons the hook has seen pressed, as a bit per E1 scan code.
 	    One flag for every button was not enough: releasing any button cleared
@@ -382,6 +390,11 @@ private:
                                                     on win32 ? */
 	std::atomic<bool> m_resyncForceRequested;	/** force resyncKeyStates
                                                     on next handler wakeup */
+	std::atomic<bool> m_releaseAllRequested;	/** releaseAllKeys() on next
+                                                    handler wakeup */
+	bool m_wasOutOfReach;			/** the foreground was last a window
+                                                    or a desktop this process
+                                                    has no hold over */
 	/** Modifier keys released by this engine, where the OS has not been seen
 	    to follow; see injectRelease().  Scan codes rather than keys, so that
 	    they outlive a change of the Setting. */
@@ -586,6 +599,14 @@ private:
 
 	/// drop pressed-key marks that no longer match the OS key state
 	void resyncKeyStates(bool i_force);
+	/// let go of every key and forget what was pressed
+	void releaseAllKeys();
+	/// is there anything for handleRequests() to do ?
+	bool hasRequests() const {
+		return m_releaseAllRequested || m_resyncForceRequested;
+	}
+	/// do what other threads have asked for.  Engine thread, without m_mutex
+	void handleRequests();
 
 	/// does this engine itself hold the key down on Win32 ?
 	bool isHeldOnWin32(const ScanCode &i_scanCode) const;
@@ -902,13 +923,13 @@ public:
 		m_isLogMode = false;
 	}
 
-	/// enable/disable engine
-	void enable(bool i_isEnabled = true) {
-		m_isEnabled = i_isEnabled;
-	}
+	/** enable/disable engine.  Disabling it also lets go of the keys it holds
+	    down and starts it over with no key pressed: from then on it does not
+	    see any of them released. */
+	void enable(bool i_isEnabled = true);
 	///
 	void disable() {
-		m_isEnabled = false;
+		enable(false);
 	}
 	///
 	bool getIsEnabled() const {
@@ -917,6 +938,17 @@ public:
 
 	/// request a forced key state resync (called on session unlock)
 	void unlocked();
+
+	/** Tell which window has come to the foreground.  Keys released in front
+	    of a more privileged one are not seen to be, so coming back from there
+	    requests a forced key state resync.  UI thread only. */
+	void foregroundChanged(HWND i_hwnd);
+
+	/** Tell that another desktop is on the screen, the one of the UAC prompt
+	    for example, or that this one is back.  i_foreground is the window in
+	    the foreground now, NULL while the other desktop is there.  Keys
+	    released over there are not seen to be either.  UI thread only. */
+	void desktopSwitched(HWND i_foreground);
 
 	/// associated window
 	void setAssociatedWndow(HWND i_hwnd) {

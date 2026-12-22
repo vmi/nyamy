@@ -305,11 +305,113 @@ void itemsArrivingTogetherAreAllTaken()
 				 "and no key event is made up in between");
 }
 
+
+
+/** The hook reports NumLock as extended (E0-0x45), while the keyboard
+    definitions and the OS itself, when it is sent the key, go by 0x45. */
+void numLockGoesByItsOwnScanCode()
+{
+	womsgstream log(WM_APP);
+	FakeOsInput input;
+	Engine engine(log, input);
+	engine.enableLogMode();
+	std::shared_ptr<Setting> token = std::make_shared<Setting>();
+	RunningEngine running(&engine);
+	EngineTestAccess::hookKey(&engine, VK_NUMLOCK, 0x45, LLKHF_EXTENDED);
+	EngineTestAccess::hookKey(&engine, VK_RETURN, 0x1c, LLKHF_EXTENDED);
+	// one item behind them, to know when the engine thread is past them
+	engine.scheduleAdHocKeySeq(makeItem(token));
+	ENGINE_CHECK(waitDrained(token), "the key events are taken");
+	const std::wstring text = takeLog(&log);
+	ENGINE_CHECK(logHas(text, L"IN 0x45"), "NumLock is not extended");
+	ENGINE_CHECK(logHas(text, L"IN E0-0x1c"), "other keys stay as they are");
+}
+
+
+/// only the hook learns which virtual key the OS takes a key for
+void theVirtualKeyGoesAlong()
+{
+	womsgstream log(WM_APP);
+	FakeOsInput input;
+	Engine engine(log, input);
+	engine.enableLogMode();
+	RunningEngine running(&engine);
+	lockQueue(&engine, "the queue can be locked");
+	EngineTestAccess::hookKey(&engine, VK_OEM_5, 0x7d, 0);
+	ENGINE_CHECK(EngineTestAccess::lastQueuedVKey(&engine) == VK_OEM_5,
+				 "the event has it");
+	unlockQueue(&engine);
+}
+
+
+/** What comes of a Pause key is sent once Windows has had the time to take in
+    all of it.  No other key is held up. */
+void onlyPauseIsHeldUp()
+{
+	womsgstream log(WM_APP);
+	FakeOsInput input;
+	Engine engine(log, input);
+	RunningEngine running(&engine);
+
+	EngineTestAccess::hookKey(&engine, 'A', 0x1e, 0);
+	EngineTestAccess::hookKey(&engine, VK_PAUSE, 0x45, 0);
+	EngineTestAccess::hookKey(&engine, VK_PAUSE, 0x45, LLKHF_UP);
+	EngineTestAccess::hookKey(&engine, 'A', 0x1e, LLKHF_UP);
+
+	const std::vector<std::string> expected = {
+		"key 1e down", "wait", "vkey 13 down", "wait", "vkey 13 up",
+		"key 1e up"
+	};
+	std::vector<std::string> sent;
+	for (DWORD start = GetTickCount();
+			sent.size() < expected.size() &&
+			GetTickCount() - start < kTimeoutMillisec; Sleep(1))
+		for (std::string &s : input.takeSent())
+			sent.push_back(std::move(s));
+	ENGINE_CHECK(sent == expected, "a wait ahead of Pause only");
+}
+
+
+/** Pause sends two codes (E1-0x1d 0x45).  When an injected key gets in between
+    them, Windows takes the second one for a NumLock of its own. */
+void numLockOutOfThePauseKeyIsDropped()
+{
+	const DWORD numLock = LLKHF_EXTENDED;
+	womsgstream log(WM_APP);
+	FakeOsInput input;
+	Engine engine(log, input);
+	engine.enableLogMode();
+	RunningEngine running(&engine);
+	lockQueue(&engine, "the queue can be locked");
+	auto queued = [&engine]() {
+		return EngineTestAccess::queuedCount(&engine);
+	};
+
+	EngineTestAccess::hookKey(&engine, VK_PAUSE, 0x45, 0, 1000);
+	EngineTestAccess::hookKey(&engine, VK_NUMLOCK, 0x45, numLock, 1000);
+	ENGINE_CHECK(queued() == 1, "the press is that of Pause alone");
+	EngineTestAccess::hookKey(&engine, VK_PAUSE, 0x45, LLKHF_UP, 1080);
+	EngineTestAccess::hookKey(&engine, VK_NUMLOCK, 0x45, numLock | LLKHF_UP,
+							  1096);
+	ENGINE_CHECK(queued() == 2, "and so is the release");
+
+	EngineTestAccess::hookKey(&engine, VK_NUMLOCK, 0x45, numLock, 1097);
+	ENGINE_CHECK(queued() == 3, "NumLock is pressed after a release");
+	EngineTestAccess::hookKey(&engine, VK_PAUSE, 0x45, 0, 2000);
+	EngineTestAccess::hookKey(&engine, VK_NUMLOCK, 0x45, numLock, 2200);
+	ENGINE_CHECK(queued() == 5, "or some time after Pause");
+	unlockQueue(&engine);
+}
+
 } // namespace
 
 
 void runInputQueueTests()
 {
+	numLockOutOfThePauseKeyIsDropped();
+	onlyPauseIsHeldUp();
+	theVirtualKeyGoesAlong();
+	numLockGoesByItsOwnScanCode();
 	theQueueIsLeftAloneWhileLocked();
 	aWakeUpWithNothingQueuedMakesNoKeyEvent();
 	theLockIsFreeWhileTheEngineWaits();

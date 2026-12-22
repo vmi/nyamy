@@ -89,8 +89,9 @@ static void activateConsoleAt(POINT i_pt)
 
 
 /// Convert a scan code to a virtual key code for GetAsyncKeyState().
-/// Returns 0 if the scan code has no reliable VK mapping.
-static USHORT scanCodeToVKey(const ScanCode &i_sc)
+/// Returns 0 if the scan code has no reliable VK mapping.  i_vkey is what the
+/// keyboard hook was given for the key, or 0.
+static USHORT scanCodeToVKey(const ScanCode &i_sc, BYTE i_vkey)
 {
 	bool isE0 = !!(i_sc.m_flags & ScanCode::E0);
 	// fixed table for modifier keys; MAPVK_VSC_TO_VK_EX support for
@@ -109,6 +110,12 @@ static USHORT scanCodeToVKey(const ScanCode &i_sc)
 	case 0x5c:
 		return isE0 ? VK_RWIN : 0;
 	}
+	// The hook knows better than MapVirtualKey(), which goes by the layout of
+	// this thread.  Not where one key has several of them: those of the IME
+	// keys (0xf0 - 0xf5) take turns, and the keypad is seen to by the caller.
+	if (i_vkey && i_vkey != 0xff && !(0xf0 <= i_vkey && i_vkey <= 0xf5) &&
+			!OsInput::keypadVKey(i_sc))
+		return i_vkey;
 	UINT scan = i_sc.m_scan | (isE0 ? 0xe000 : 0);
 	return static_cast<USHORT>(MapVirtualKey(scan, MAPVK_VSC_TO_VK_EX));
 }
@@ -186,10 +193,35 @@ static bool canInjectInto(DWORD i_pid)
 ///
 Win32Input::Win32Input()
 		: m_foregroundPid(0),
-		m_isBlocked(false)
+		m_isBlocked(false),
+		m_pauseTimer(CreateWaitableTimerEx(NULL, NULL,
+										   CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+										   SYNCHRONIZE | TIMER_MODIFY_STATE))
 {
 	// prime the one-time query so that the mouse hook never runs it
 	ownIntegrityLevel();
+}
+
+
+///
+Win32Input::~Win32Input()
+{
+	if (m_pauseTimer)
+		CloseHandle(m_pauseTimer);
+}
+
+
+///
+void Win32Input::waitForRestOfPause()
+{
+	// Not Sleep(), nor a plain timer: those go by the system clock tick, and
+	// could take 16 ms.  Windows before 10 1803 has no such timer, and goes
+	// without the wait.
+	LARGE_INTEGER due;
+	due.QuadPart = -10000;			// 1 ms, in units of 100 ns from now
+	if (m_pauseTimer &&
+			SetWaitableTimer(m_pauseTimer, &due, 0, NULL, NULL, FALSE))
+		WaitForSingleObject(m_pauseTimer, 20);
 }
 
 
@@ -233,7 +265,9 @@ bool Win32Input::sendVirtualKey(BYTE i_vkey, bool i_isExtended, bool i_doPress)
 		input.type = INPUT_KEYBOARD;
 		input.ki.wVk = i_vkey;
 		// one byte, as keybd_event() took it
-		input.ki.wScan =
+		// what an application is given for the Pause key, which has no scan
+		// code of its own to look up
+		input.ki.wScan = (i_vkey == VK_PAUSE) ? 0x45 :
 			static_cast<BYTE>(MapVirtualKey(i_vkey, MAPVK_VK_TO_VSC));
 		if (i_isExtended)
 			input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
@@ -276,9 +310,14 @@ bool Win32Input::sendWheel(WheelAxis i_axis, int i_delta)
 
 
 ///
-OsInput::KeyState Win32Input::keyState(const ScanCode &i_scanCode)
+OsInput::KeyState Win32Input::keyState(const ScanCode &i_scanCode, BYTE i_vkey)
 {
-	return vkeyState(scanCodeToVKey(normalize(i_scanCode)));
+	const ScanCode sc = normalize(i_scanCode);
+	// either one will do for a key of the numeric keypad
+	const BYTE keypadVKey = OsInput::keypadVKey(sc);
+	if (keypadVKey && vkeyState(keypadVKey) == KeyState::Down)
+		return KeyState::Down;
+	return vkeyState(scanCodeToVKey(sc, i_vkey));
 }
 
 
@@ -324,6 +363,15 @@ bool Win32Input::isInjectionBlocked()
 		m_isBlocked = pid && !canInjectInto(pid);
 	}
 	return m_isBlocked;
+}
+
+
+///
+bool Win32Input::isOutOfReach(HWND i_hwnd)
+{
+	DWORD pid = 0;
+	return i_hwnd && GetWindowThreadProcessId(i_hwnd, &pid) &&
+		!canInjectInto(pid);
 }
 
 

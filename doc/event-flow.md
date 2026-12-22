@@ -629,6 +629,7 @@ UAC の確認待ち、シェル拡張の不具合、DDE 関連付けの相手が
 | `Engine::beginGeneratingKeyboardEvents()` | イベント生成エントリ (再帰ガードリセット / prefix 処理 / before_key_down・after_key_up) |
 | `Engine::injectInput()` | 入力イベントを `OsInput` へ渡して再注入する。E1 の擬似 MakeCode をマウスのボタンとホイールに読み替える |
 | `Engine::resyncKeyStates()` | OS のキー状態と食い違った押下マークを落とす (エンジンは押下・OS は解放) |
+| `Engine::enable()` / `foregroundChanged()` / `desktopSwitched()` / `unlocked()` | 一時停止・前面のウィンドウやデスクトップの変化・ロック解除を UI スレッドから伝える。キー状態の後始末は engine スレッドの `handleRequests()` が行う ([input-injection.md](input-injection.md) 4 章) |
 | `Engine::releaseStuckKey()` | 逆向きの食い違い (エンジンは解放・OS は押下) を直す。`handleKeyInput()` が、押下がフックを通らなかったキーに対して呼ぶ |
 | `Engine::injectRelease()` / `resendLostReleases()` | 修飾キーの解放を注入し、OS が従ったのを確認できなければ、次のキーイベントの前に送り直す |
 | `Engine::waitWhileUnlocked()` | `m_mutex` を解放して待つ (`&Sync` / `&Wait` 共通)。シャットダウンで中断 |
@@ -657,6 +658,7 @@ UAC の確認待ち、シェル拡張の不具合、DDE 関連付けの相手が
 | `sendKey()` / `sendVirtualKey()` | キーの押下と解放。後者は `&VK` 用 |
 | `sendButton()` / `sendWheel()` | マウスのボタンとホイール |
 | `keyState()` / `buttonState()` | OS から見て押されているか。照会できないものは `Unknown` |
+| `isOutOfReach()` | そのウィンドウが前面にある間、注入もキーボードフックも効かないか (昇格ウィンドウなど)。どのスレッドからでも呼べる |
 | `isInjectionBlocked()` | 注入が UIPI で破棄される状態か ([input-injection.md](input-injection.md) 1 章)。マウスフックのスレッド専用 |
 | `cursorPos()` / `moveCursor()` | カーソル位置の取得と移動 |
 

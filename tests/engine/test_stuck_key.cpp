@@ -27,6 +27,13 @@ const ScanCode E0RSHIFT(0x36, ScanCode::E0);	// the right Shift, to the hook
 const ScanCode LCONTROL(0x1d, 0);
 const ScanCode LALT(0x38, 0);
 const ScanCode LWIN(0x5b, ScanCode::E0);
+const ScanCode HOME(0x47, ScanCode::E0);
+const ScanCode NUMLOCK(0x45, 0);
+
+
+/// any window that is not FakeOsInput::elevatedWindow()
+const HWND ORDINARY_WINDOW =
+	reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1000));
 
 
 /// an engine with a small keyboard, and an OS that keeps track of its keys
@@ -53,6 +60,8 @@ public:
 		addKey(L"Caps", CAPS);
 		addKey(L"Zenkaku", ZENKAKU);
 		addKey(L"BackSlash", BACKSLASH);
+		addKey(L"Home", HOME);
+		addKey(L"NumLock", NUMLOCK);
 		addModifier(Modifier::Type_Shift, L"LShift", LSHIFT);
 		addModifier(Modifier::Type_Shift, L"RShift", RSHIFT);
 		addKey(L"E0RShift", E0RSHIFT);
@@ -78,11 +87,11 @@ public:
 	}
 
 	/// a key event that went through the hook, and what came of it
-	Sent type(const ScanCode &i_scanCode, bool i_isPressed) {
+	Sent type(const ScanCode &i_scanCode, bool i_isPressed, BYTE i_vkey = 0) {
 		EngineTestAccess::handleKeyInput(
 			&m_engine, i_scanCode.m_scan,
 			i_scanCode.m_flags |
-			(i_isPressed ? 0 : KEYBOARD_INPUT_DATA::BREAK));
+			(i_isPressed ? 0 : KEYBOARD_INPUT_DATA::BREAK), i_vkey);
 		return m_input.takeSent();
 	}
 
@@ -94,6 +103,45 @@ public:
 	///
 	bool isDown(const ScanCode &i_scanCode) {
 		return m_input.keyState(i_scanCode) == KeyState::Down;
+	}
+
+	/// a window comes to the foreground, and the engine thread gets to run
+	Sent bringUp(HWND i_hwnd) {
+		m_engine.foregroundChanged(i_hwnd);
+		EngineTestAccess::handleRequests(&m_engine);
+		return m_input.takeSent();
+	}
+
+	/// out to a more privileged window and back, and what came of it
+	Sent visitElevatedWindow() {
+		bringUp(FakeOsInput::elevatedWindow());
+		return bringUp(ORDINARY_WINDOW);
+	}
+
+	/// another desktop takes the screen, or this one is back
+	Sent switchDesktop(HWND i_foreground) {
+		m_engine.desktopSwitched(i_foreground);
+		EngineTestAccess::handleRequests(&m_engine);
+		return m_input.takeSent();
+	}
+
+	/// the engine is paused, or put back to work
+	Sent enable(bool i_isEnabled) {
+		m_engine.enable(i_isEnabled);
+		EngineTestAccess::handleRequests(&m_engine);
+		return m_input.takeSent();
+	}
+
+	/// let i_from + A go out as Home without modifiers
+	void assignHome(Modifier::Type i_from) {
+		ModifiedKey from(key(L"A")), to(key(L"Home"));
+		from.m_modifier.press(i_from);
+		for (int i = Modifier::Type_NumLock; i != Modifier::Type_end; ++ i)
+			if (i != i_from)
+				from.m_modifier.dontcare(static_cast<Modifier::Type>(i));
+		const_cast<Keymap *>(EngineTestAccess::currentKeymap(&m_engine))
+		->addAssignment(from, m_setting->m_keySeqs.add(
+							KeySeq(L"").add(ActionKey(to))));
 	}
 
 	/// does the log written since the last call have this in it ?
@@ -408,6 +456,357 @@ void releaseThatCouldNotBeChecked()
 }
 
 
+
+/// the key is kept from everyone, so the log has to say that it came
+void undefinedKeysAreLogged()
+{
+	Rig r;
+	ENGINE_CHECK(r.type(ScanCode(0x77, 0), true).empty(), "it is not sent on");
+	const std::wstring log = takeLog(&r.m_log);
+	ENGINE_CHECK(logHas(log, L"IN 0x77"), "its scan code is in the log");
+	ENGINE_CHECK(logHas(log, L"* undefined key"), "and what became of it");
+
+	r.type(ScanCode(0x22a, 0), false);
+	ENGINE_CHECK(r.logged(L"* made up by Windows"),
+				 "one that Windows made up is told apart");
+}
+
+
+/** A Shift is pressed and released to keep the release of a lone Alt from
+    opening a menu.  One that is in use has to stay down. */
+void dummyShiftLeavesAShiftInUseAlone()
+{
+	for (const ScanCode &shift : { LSHIFT, BACKSLASH }) {
+		Rig r;
+		ModifiedKey from(r.key(L"A")), to(r.key(L"Home"));
+		from.m_modifier.press(Modifier::Type_Shift);
+		from.m_modifier.press(Modifier::Type_Alt);
+		to.m_modifier.press(Modifier::Type_Shift);
+		to.m_modifier.press(Modifier::Type_Control);
+		for (int i = Modifier::Type_NumLock; i != Modifier::Type_end; ++ i)
+			from.m_modifier.dontcare(static_cast<Modifier::Type>(i));
+		const_cast<Keymap *>(EngineTestAccess::currentKeymap(&r.m_engine))
+		->addAssignment(from, r.m_setting->m_keySeqs.add(
+							KeySeq(L"").add(ActionKey(to))));
+
+		const ScanCode out = (shift == BACKSLASH) ? RSHIFT : LSHIFT;
+		const std::string name = (shift == BACKSLASH) ? "key 36" : "key 2a";
+		r.type(shift, true);
+		r.type(LALT, true);
+		ENGINE_CHECK(r.type(A, true) ==
+					 (Sent{ name + " down", "key 38 up", "key 1d down",
+							"key E0-47 down" }),
+					 "S-A-A goes out as S-C-Home");
+		ENGINE_CHECK(r.isDown(out), "with the Shift down all the time");
+	}
+}
+
+
+/** The marks of the keys held down go over to a new Setting.  Those of a key
+    it does not have are lost, which used to leave the count of them too high
+    for good - and with it resetModifiersIfIdle() out of action. */
+void reloadWithoutTheKeyThatIsHeld()
+{
+	Rig r, other;
+	r.type(BACKSLASH, true);
+	ENGINE_CHECK(r.isDown(RSHIFT), "the right Shift is down for BackSlash");
+	EngineTestAccess::applySetting(&r.m_engine, makeGlobalSetting());
+	ENGINE_CHECK(r.m_input.takeSent() == Sent{ "key 36 up" },
+				 "what the new setting does not have is released");
+	EngineTestAccess::makeGlobalCurrent(&r.m_engine);
+	r.type(BACKSLASH, false);
+
+	EngineTestAccess::applySetting(&r.m_engine, other.m_setting);
+	EngineTestAccess::makeGlobalCurrent(&r.m_engine);
+	r.type(A, true);
+	takeLog(&r.m_log);
+	r.type(A, false);
+	ENGINE_CHECK(r.logged(L"No key is pressed"), "the count is back at zero");
+}
+
+
+/// and those of a key it does have stay
+void reloadWithTheKeyThatIsHeld()
+{
+	Rig r, other;
+	r.type(BACKSLASH, true);
+	EngineTestAccess::applySetting(&r.m_engine, other.m_setting);
+	EngineTestAccess::makeGlobalCurrent(&r.m_engine);
+	ENGINE_CHECK(r.m_input.takeSent().empty() && r.isDown(RSHIFT),
+				 "the key stays down");
+	takeLog(&r.m_log);
+	ENGINE_CHECK(r.type(BACKSLASH, false) == Sent{ "key 36 up" },
+				 "until it is released");
+	ENGINE_CHECK(r.logged(L"No key is pressed"), "which ends it all");
+}
+
+
+
+/** The window in front may have another keyboard layout than the engine thread,
+    and the OS then has the key down as another virtual key than its scan code
+    suggests.  The hook is told which. */
+void theOsIsAskedForTheRightVirtualKey()
+{
+	Rig r;
+	r.m_input.setVKeyState(VK_OEM_7, KeyState::Down);
+	r.type(A, true, VK_OEM_7);
+	r.m_input.setKeyState(A, KeyState::Up);		// what the scan code suggests
+	ENGINE_CHECK(r.type(A, true, VK_OEM_7) == Sent{ "key 1e down" },
+				 "a repeat is no more than that");
+	ENGINE_CHECK(!r.logged(L"drop stale key"), "the key is not taken for up");
+
+	// a new setting has to know about it as well
+	Rig other;
+	EngineTestAccess::applySetting(&r.m_engine, other.m_setting);
+	EngineTestAccess::makeGlobalCurrent(&r.m_engine);
+	r.m_input.setKeyState(A, KeyState::Up);
+	ENGINE_CHECK(r.type(A, true, VK_OEM_7) == Sent{ "key 1e down" },
+				 "nor is it after a reload");
+
+	r.m_input.setVKeyState(VK_OEM_7, KeyState::Up);
+	r.type(LSHIFT, true);
+	ENGINE_CHECK(r.logged(L"drop stale key"), "it is dropped once it is up");
+}
+
+
+/// a release is checked against the virtual key it came with
+void pressedOutsideAsAnotherVirtualKey()
+{
+	Rig r;
+	r.m_input.setVKeyState(VK_OEM_7, KeyState::Down);
+	ENGINE_CHECK(r.type(A, false, VK_OEM_7) == Sent{ "key 1e up" },
+				 "the release is sent on");
+	ENGINE_CHECK(r.logged(OUTSIDE), "and the log tells");
+}
+
+
+///
+void keypadKeysHaveTwoVirtualKeys()
+{
+	const std::pair<USHORT, BYTE> keys[] = {
+		{ 0x46, 0 }, { 0x47, VK_NUMPAD7 }, { 0x48, VK_NUMPAD8 },
+		{ 0x49, VK_NUMPAD9 }, { 0x4a, 0 }, { 0x4b, VK_NUMPAD4 },
+		{ 0x4c, VK_NUMPAD5 }, { 0x4d, VK_NUMPAD6 }, { 0x4e, 0 },
+		{ 0x4f, VK_NUMPAD1 }, { 0x50, VK_NUMPAD2 }, { 0x51, VK_NUMPAD3 },
+		{ 0x52, VK_NUMPAD0 }, { 0x53, VK_DECIMAL }, { 0x54, 0 },
+	};
+	for (const auto &k : keys) {
+		ENGINE_CHECK(OsInput::keypadVKey(ScanCode(k.first, 0)) == k.second,
+					 "a key of the keypad");
+		ENGINE_CHECK(!OsInput::keypadVKey(ScanCode(k.first, ScanCode::E0)),
+					 "its extended twin is another key");
+	}
+}
+
+
+
+/** The hook reports Pause by the second of its two codes, the one NumLock has
+    as well, and the OS takes that one for NumLock when it is sent. */
+void pauseIsNotNumLock()
+{
+	{
+		Rig r;
+		Key pause;
+		pause.addName(L"Pause");
+		pause.addScanCode(ScanCode(0x1d, ScanCode::E1));
+		pause.addScanCode(NUMLOCK);
+		r.m_setting->m_keyboard.addKey(pause);
+		takeLog(&r.m_log);
+		ENGINE_CHECK(r.type(NUMLOCK, true, VK_PAUSE) == Sent{ "vkey 13 down" },
+					 "Pause goes out as itself");
+		ENGINE_CHECK(r.logged(L"Pause (E1-0x1d 0x45)"), "and is logged so");
+		ENGINE_CHECK(r.type(NUMLOCK, false, VK_PAUSE) == Sent{ "vkey 13 up" },
+					 "its release too");
+		ENGINE_CHECK(r.type(NUMLOCK, true, VK_NUMLOCK) == Sent{ "key 45 down" },
+					 "NumLock is another key");
+		ENGINE_CHECK(r.type(NUMLOCK, false, VK_NUMLOCK) == Sent{ "key 45 up" },
+					 "from start to end");
+	}
+	{
+		Rig r;
+		ENGINE_CHECK(r.type(NUMLOCK, true, VK_PAUSE).empty(),
+					 "without a definition it is not taken for NumLock");
+		ENGINE_CHECK(r.logged(L"IN E1-0x1d 0x45"), "and the log tells");
+	}
+	{
+		Rig r;
+		r.m_engine.enable(false);
+		ENGINE_CHECK(r.type(NUMLOCK, true, VK_PAUSE) == Sent{ "vkey 13 down" },
+					 "nor while the engine only passes keys on");
+	}
+}
+
+
+/** A key released in front of a more privileged window stays pressed for the
+    engine.  Most of them the OS cannot be asked about either, so all of those
+    are taken for released on the way back. */
+void keysReleasedInAnElevatedWindow()
+{
+	{
+		// one that goes out as another key
+		Rig r;
+		r.type(BACKSLASH, true);
+		ENGINE_CHECK(r.visitElevatedWindow() == Sent{ "key 36 up" },
+					 "what BackSlash stands for goes up");
+		takeLog(&r.m_log);
+		ENGINE_CHECK(r.type(A, true) == Sent{ "key 1e down" },
+					 "the next key is a plain one");
+		ENGINE_CHECK(!r.isDown(RSHIFT), "no Shift is left");
+		r.type(A, false);
+		ENGINE_CHECK(r.logged(L"No key is pressed"), "nor counted");
+	}
+	{
+		// a modifier the engine keeps up on Win32 for the moment
+		Rig r;
+		r.assignHome(Modifier::Type_Control);
+		r.type(LCONTROL, true);
+		ENGINE_CHECK(r.type(A, true) ==
+					 (Sent{ "key 1d up", "key E0-47 down" }),
+					 "C-A goes out as Home");
+		r.type(A, false);
+		r.visitElevatedWindow();
+		ENGINE_CHECK(r.type(A, true) == Sent{ "key 1e down" },
+					 "the next A is a plain one");
+	}
+	{
+		// a modifier without any output
+		Rig r;
+		Keymap *global = const_cast<Keymap *>(
+							 EngineTestAccess::currentKeymap(&r.m_engine));
+		global->addModifier(Modifier::Type_Mod0, Keymap::AO_add,
+							Keymap::AM_true, r.key(L"Zenkaku"));
+		r.m_setting->m_keymaps.adjustModifier(r.m_setting->m_keyboard);
+		r.assignHome(Modifier::Type_Mod0);
+		r.type(ZENKAKU, true);
+		ENGINE_CHECK(r.type(A, true) == Sent{ "key E0-47 down" },
+					 "M0-A goes out as Home");
+		r.type(A, false);
+		r.visitElevatedWindow();
+		ENGINE_CHECK(r.type(A, true) == Sent{ "key 1e down" },
+					 "the next A is a plain one");
+	}
+}
+
+
+///
+void keysThatStayPressed()
+{
+	{
+		Rig r;
+		r.type(LSHIFT, true);
+		ENGINE_CHECK(r.visitElevatedWindow().empty() && r.isDown(LSHIFT),
+					 "a key the OS says is down stays down");
+		ENGINE_CHECK(r.type(LSHIFT, false) == Sent{ "key 2a up" },
+					 "until it is released");
+	}
+	{
+		Rig r;
+		r.type(BACKSLASH, true);
+		ENGINE_CHECK(r.bringUp(ORDINARY_WINDOW).empty() &&
+					 r.bringUp(ORDINARY_WINDOW).empty() && r.isDown(RSHIFT),
+					 "going from one ordinary window to another is nothing");
+		ENGINE_CHECK(r.bringUp(FakeOsInput::elevatedWindow()).empty(),
+					 "nothing can be done in front of the elevated one");
+	}
+}
+
+
+/** The UAC prompt has a desktop of its own, where the OS answers that no key is
+    down and nothing gets through. */
+void keysReleasedOnAnotherDesktop()
+{
+	{
+		// straight back to an ordinary window
+		Rig r;
+		r.type(BACKSLASH, true);
+		ENGINE_CHECK(r.switchDesktop(NULL).empty(),
+					 "nothing can be done over there");
+		ENGINE_CHECK(r.switchDesktop(ORDINARY_WINDOW) == Sent{ "key 36 up" },
+					 "what BackSlash stands for goes up on the way back");
+		ENGINE_CHECK(r.bringUp(ORDINARY_WINDOW).empty(), "once");
+		takeLog(&r.m_log);
+		r.type(A, true);
+		r.type(A, false);
+		ENGINE_CHECK(r.logged(L"No key is pressed"), "it is not counted");
+	}
+	{
+		// no window is in the foreground yet when the desktop is back
+		Rig r;
+		r.type(BACKSLASH, true);
+		r.switchDesktop(NULL);
+		ENGINE_CHECK(r.switchDesktop(NULL).empty(), "too early");
+		ENGINE_CHECK(r.bringUp(ORDINARY_WINDOW) == Sent{ "key 36 up" },
+					 "the window that comes up will do");
+	}
+	{
+		// an elevated window is behind the prompt, or comes of it
+		Rig r;
+		r.type(BACKSLASH, true);
+		r.switchDesktop(NULL);
+		ENGINE_CHECK(r.switchDesktop(FakeOsInput::elevatedWindow()).empty(),
+					 "still out of reach");
+		ENGINE_CHECK(r.bringUp(ORDINARY_WINDOW) == Sent{ "key 36 up" },
+					 "until an ordinary one comes up");
+	}
+	{
+		// the prompt was gone before anybody was told of it
+		Rig r;
+		r.type(BACKSLASH, true);
+		ENGINE_CHECK(r.switchDesktop(ORDINARY_WINDOW) == Sent{ "key 36 up" },
+					 "a switch that is over counts too");
+	}
+	{
+		Rig r;
+		r.type(LSHIFT, true);
+		r.switchDesktop(NULL);
+		ENGINE_CHECK(r.switchDesktop(ORDINARY_WINDOW).empty() &&
+					 r.isDown(LSHIFT), "a key the OS says is down stays down");
+	}
+}
+
+
+/** While the engine is disabled the keys go past it, their releases too.  What
+    it pressed itself has nobody else to release it. */
+void disablingLetsGoOfTheKeys()
+{
+	{
+		Rig r;
+		r.type(BACKSLASH, true);
+		ENGINE_CHECK(r.enable(false) == Sent{ "key 36 up" },
+					 "what BackSlash stands for goes up");
+		ENGINE_CHECK(r.enable(true).empty(), "enabling sends nothing");
+		takeLog(&r.m_log);
+		ENGINE_CHECK(r.type(A, true) == Sent{ "key 1e down" },
+					 "the next key is a plain one");
+		r.type(A, false);
+		ENGINE_CHECK(r.logged(L"No key is pressed"), "the count is back at zero");
+	}
+	{
+		// held down and passed on as itself: its own release will do
+		Rig r;
+		r.type(LSHIFT, true);
+		ENGINE_CHECK(r.enable(false).empty() && r.isDown(LSHIFT),
+					 "a key that is held stays down");
+		r.m_input.setKeyState(LSHIFT, KeyState::Up);
+		r.enable(true);
+		ENGINE_CHECK(r.type(A, true) == Sent{ "key 1e down" },
+					 "and is not pressed again later");
+	}
+	{
+		// one whose release never came, for whatever reason
+		Rig r;
+		r.type(CAPS, true);
+		r.type(A, true);
+		r.type(A, false);
+		r.enable(false);
+		r.enable(true);
+		ENGINE_CHECK(!r.isDown(LCONTROL) &&
+					 r.type(A, true) == Sent{ "key 1e down" },
+					 "disabling is a way out of a stuck key");
+	}
+}
+
+
 } // namespace
 
 
@@ -424,4 +823,16 @@ void runStuckKeyTests()
 	releaseTheOsThrewAway();
 	deliveredReleaseIsForgotten();
 	releaseThatCouldNotBeChecked();
+	undefinedKeysAreLogged();
+	dummyShiftLeavesAShiftInUseAlone();
+	reloadWithoutTheKeyThatIsHeld();
+	reloadWithTheKeyThatIsHeld();
+	theOsIsAskedForTheRightVirtualKey();
+	pressedOutsideAsAnotherVirtualKey();
+	keypadKeysHaveTwoVirtualKeys();
+	pauseIsNotNumLock();
+	keysReleasedInAnElevatedWindow();
+	keysThatStayPressed();
+	keysReleasedOnAnotherDesktop();
+	disablingLetsGoOfTheKeys();
 }
