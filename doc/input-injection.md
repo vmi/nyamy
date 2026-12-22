@@ -106,7 +106,7 @@ Windows 自身が押すこともある。テンキーを打つと、Windows は�
 
 ここまでは「engine は解放済みと思っているが OS では押されたまま」の話だが、逆方向 (engine は押下・OS は解放) もある。`resyncKeyStates()` が `GetAsyncKeyState()` で突き合わせて掃除する。
 
-キーは `Win32Input::keyState()` が `scanCodeToVKey()` で仮想キーに変換して調べ、マウスボタン (E1 の 1/2/3/6/7) は `Win32Input::buttonState()` が `VK_LBUTTON` / `VK_RBUTTON` / `VK_MBUTTON` / `VK_XBUTTON1` / `VK_XBUTTON2` で調べる (どちらも `win32_input.cpp`)。`GetSystemMetrics(SM_SWAPBUTTON)` が真のときは左右の対応が未検証なので、左右のボタンは照会せず `Unknown` を返す。
+キーは `Win32Input::keyState()` が仮想キーで調べる。使うのは、押下のときにフックが受け取った `vkCode` (`Key::m_vkey`)。それが無いときだけ `scanCodeToVKey()` で変換する。テンキーは押している途中で Shift や NumLock の状態が変わると仮想キーも変わるので、2 つの仮想キーのどちらかが押下中なら押下中とみなす。マウスボタン (E1 の 1/2/3/6/7) は `Win32Input::buttonState()` が `VK_LBUTTON` / `VK_RBUTTON` / `VK_MBUTTON` / `VK_XBUTTON1` / `VK_XBUTTON2` で調べる (どちらも `win32_input.cpp`)。`GetSystemMetrics(SM_SWAPBUTTON)` が真のときは左右の対応が未検証なので、左右のボタンは照会せず `Unknown` を返す。
 
 ### 届かなかった解放の送り直し — `injectRelease()` / `resendLostReleases()`
 
@@ -122,11 +122,37 @@ Windows 自身が押すこともある。テンキーを打つと、Windows は�
 
 ### 照合できない状態
 
-`resyncKeyStates()` の照合の対象は、**エンジンがそのキー自身を OS 上で押下中と記帳している**キー (`m_isPressed` かつ `m_isPressedOnWin32`) だけ。次の状態で解放を見失うと照合されず、そのキーを押し直すまで直らない。
+`resyncKeyStates()` の照合の対象は、**エンジンがそのキー自身を OS 上で押下中と記帳している**キー (`m_isPressed` かつ `m_isPressedOnWin32`) だけ。次の状態で解放を見失うと照合できず、放っておくとそのキーを押し直すまで直らない。
 
-1. 別のキーに置き換えて出力しているキー (`defsubst` など。#20)
+1. 別のキーに置き換えて出力しているキー (`defsubst` など)
 2. 出力を持たないモディファイヤ (`!` / `!!` / `!!!`)
 3. そのまま出力している修飾キーでも、**エンジンが OS 上で一時的に離している間**。`C-F` を `Right` として出力する割り当てでは、物理 Ctrl を押したまま OS 上の Ctrl を離す。この間に解放を見失うと照合の対象外になり、次の打鍵でエンジン自身が Ctrl を押し直すので、以後は OS の状態と一致して検出されなくなる。Emacs 風の設定では Ctrl を押している時間の多くがこの状態にあたる
+
+そこで、解放を見失ったおそれがあるときは `resyncKeyStates(true)` を呼び、照合できないキーを**離されたとみなす** (強制の再同期)。照合できるキーは、このときも OS の答えに従う。
+
+| きっかけ | 検知の方法 |
+|---|---|
+| 昇格ウィンドウから通常のウィンドウへ戻った | `SetWinEventHook()` の `EVENT_SYSTEM_FOREGROUND` → `Engine::foregroundChanged()`。フック DLL は昇格プロセスに入れないので、フォーカスの通知は使えない。昇格ウィンドウへ移ったときも戻ったときも非昇格のプロセスに届くことを、2026-12-22 に実機で確認した |
+| 別のデスクトップ (UAC の確認画面など) から戻った | `EVENT_SYSTEM_DESKTOPSWITCH` → `Engine::desktopSwitched()`。切り替わった時点で前面のウィンドウが無ければまだ別のデスクトップにいるので、次に前面になった通常のウィンドウで戻ったとみなす。UAC の確認画面から昇格ウィンドウを経ずに戻る場合は、`EVENT_SYSTEM_FOREGROUND` だけでは気付けなかった。行きも帰りも非昇格のプロセスに届くことを、2026-12-23 に実機で確認した |
+| セッションのロックが解除された | `WM_WTSSESSION_CHANGE` → `Engine::unlocked()` |
+
+いずれも UI スレッドで受け取り、処理は engine スレッドで行う (`handleRequests()`)。
+
+残る制約:
+
+- 戻るときに物理的に押し続けていた、照合できないキーも離されたとみなす。リピートするキーは次のリピートで押下に戻り、そうでなければ押し直すまで効かない
+- フックのタイムアウトによる読み飛ばし (5.1) では、この再同期は働かない
+
+どの場合も、一時停止して再開すれば元に戻る。
+
+### 一時停止 — `releaseAllKeys()`
+
+一時停止の間、物理キーはフックを素通りして OS へ直接届く。押している途中で一時停止すると解放も素通りするので、エンジンが置き換えて出力したキーを離す者がいなくなる。
+
+このため `Engine::enable(false)` は、フックが見るフラグを即時に倒したうえで、engine スレッドに次の後始末を要求する。
+
+- エンジンが OS 上で押しているキーをすべて離す。ただし、**物理的に押されていて、そのキー自身として出力しているもの**は離さない。以後は物理キーの解放がそのまま OS に届くため
+- 押下マークと押下数をすべて消す。再開したときは、何も押されていない状態から始まる
 
 ---
 
@@ -185,8 +211,8 @@ NumLock オンで Shift を押している間のテンキーは、OS が Shift �
 
 API の照会と、スキャンコード指定で注入したイベントの観測による。
 
-- テンキーの 0x47〜0x53 は、`MapVirtualKey(MAPVK_VSC_TO_VK_EX)` では NumLock に関係なく Home / ↑ などの VK になる。フックに届く `vkCode` は、Shift を押していなければ NumLock のオン・オフどちらでも `VK_NUMPAD7` などだった
-- 日本語と英語 US のレイアウトで VK が違うスキャンコード: 0x0d / 0x1a / 0x1b / 0x27 / 0x28 / 0x29 / 0x2b / 0x3a / 0x70 / 0x73 / 0x79 / 0x7b / 0x7d。`scanCodeToVKey()` (`win32_input.cpp`) は engine スレッドのレイアウトで引くので、前面のアプリと食い違いうる
+- テンキーの 0x47〜0x53 は、`MapVirtualKey(MAPVK_VSC_TO_VK_EX)` では NumLock に関係なく Home / ↑ などの VK になる。フックに届く `vkCode` は、Shift を押していなければ、NumLock がオンのとき `VK_NUMPAD1` など、オフのとき `VK_END` などになる (2026-12-22 に物理キーで記録)
+- 日本語と英語 US のレイアウトで VK が違うスキャンコード: 0x0d / 0x1a / 0x1b / 0x27 / 0x28 / 0x29 / 0x2b / 0x3a / 0x70 / 0x73 / 0x79 / 0x7b / 0x7d。`scanCodeToVKey()` (`win32_input.cpp`) は engine スレッドのレイアウトで引くので、前面のアプリと食い違いうる。キー状態の照会では、このためにフックの `vkCode` を優先する (4 章)
 - 0x36 (右 Shift) は、拡張フラグ無しで注入してもフックには `LLKHF_EXTENDED` 付きの `VK_RSHIFT` で届く (NYamy では `E0RShift`)。逆に E0-0x36 として注入すると `vkCode` が 0 になり Shift として働かない。そのため `OsInput::normalize()` で拡張フラグを外してから、注入と状態の照会を行う
 - E0-0x2A (キーボードが出す偽 Shift) は `vkCode` が 0 で届く
 
