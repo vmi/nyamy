@@ -102,6 +102,10 @@ class Mayu
 	std::unique_ptr<ScripterManager> m_scripter;	/// scripter subprocess manager
 
 	bool m_usingSN;		   /// using WTSRegisterSessionNotification() ?
+	HWINEVENTHOOK m_foregroundHook;		/// calls foregroundEventProc()
+	HWINEVENTHOOK m_desktopHook;			/// likewise
+	/// for foregroundEventProc(), which has no argument to pass it in
+	static inline Mayu *s_foregroundListener = NULL;
 	time_t m_startTime;				/// mayu started at ...
 
 	enum {
@@ -351,6 +355,20 @@ private:
 		}
 		}
 		return true;
+	}
+
+	/// a window has come to the foreground, or another desktop to the screen.
+	/// Called on the UI thread
+	static void CALLBACK
+	foregroundEventProc(HWINEVENTHOOK, DWORD i_event, HWND i_hwnd, LONG, LONG,
+						DWORD, DWORD) {
+		if (!s_foregroundListener)
+			return;
+		Engine &engine = s_foregroundListener->m_engine;
+		if (i_event == EVENT_SYSTEM_DESKTOPSWITCH)
+			engine.desktopSwitched(GetForegroundWindow());
+		else if (i_hwnd)
+			engine.foregroundChanged(i_hwnd);
 	}
 
 	/// window procedure for tasktray
@@ -1219,6 +1237,22 @@ public:
 		m_engine.setAssociatedWndow(m_hwndTaskTray);
 		m_engine.start();
 
+		// The hook DLL reports the focus only of processes it could get into,
+		// so nothing comes from it about a more privileged window.  This does.
+		s_foregroundListener = this;
+		m_foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND,
+										   EVENT_SYSTEM_FOREGROUND, NULL,
+										   foregroundEventProc, 0, 0,
+										   WINEVENT_OUTOFCONTEXT);
+		m_desktopHook = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH,
+										EVENT_SYSTEM_DESKTOPSWITCH, NULL,
+										foregroundEventProc, 0, 0,
+										WINEVENT_OUTOFCONTEXT);
+		if (!m_foregroundHook || !m_desktopHook) {
+			Acquire a(&m_log, LogLevel::Error);
+			m_log << L"error: cannot watch the foreground window" << std::endl;
+		}
+
 		// show tasktray icon.  Sized for the system DPI rather than for our own
 		// hidden window: the icon is drawn by the notification area, not by us,
 		// and the shell asks for a system-DPI sized one.
@@ -1295,6 +1329,11 @@ public:
 
 	///
 	~Mayu() {
+		if (m_foregroundHook)
+			UnhookWinEvent(m_foregroundHook);
+		if (m_desktopHook)
+			UnhookWinEvent(m_desktopHook);
+		s_foregroundListener = NULL;
 		// stop notify from mayu.dll
 		g_hookData->setHwndTaskTray(NULL);
 		CHECK_FALSE( uninstallMessageHook() );

@@ -342,6 +342,15 @@ bool Win32Input::isInjectionBlocked()
 
 
 ///
+bool Win32Input::isOutOfReach(HWND i_hwnd)
+{
+	DWORD pid = 0;
+	return i_hwnd && GetWindowThreadProcessId(i_hwnd, &pid) &&
+		!canInjectInto(pid);
+}
+
+
+///
 bool Win32Input::cursorPos(POINT *o_pt)
 {
 	return !!GetCursorPos(o_pt);

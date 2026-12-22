@@ -1854,6 +1854,7 @@ Engine::Engine(womsgstream &i_log, OsInput &i_osInput)
 		m_currentKeyPressCountOnWin32(0),
 		m_resyncForceRequested(false),
 		m_releaseAllRequested(false),
+		m_wasOutOfReach(false),
 		m_lastGeneratedKey(NULL),
 		m_oneShotRepeatableRepeatCount(0),
 		m_isPrefix(false),
@@ -2263,6 +2264,28 @@ void Engine::enable(bool i_isEnabled)
 		m_releaseAllRequested.store(true);
 		SetEvent(m_readEvent);
 	}
+}
+
+
+// tell which window has come to the foreground
+void Engine::foregroundChanged(HWND i_hwnd)
+{
+	const bool isOutOfReach = m_osInput.isOutOfReach(i_hwnd);
+	if (m_wasOutOfReach && !isOutOfReach)
+		unlocked();
+	m_wasOutOfReach = isOutOfReach;
+}
+
+
+// tell that another desktop is on the screen, or that this one is back
+void Engine::desktopSwitched(HWND i_foreground)
+{
+	// Whichever way it went, the other desktop has been there.  Without a
+	// window in the foreground it still is, or the one that comes up next
+	// tells of the end of it.
+	m_wasOutOfReach = true;
+	if (i_foreground)
+		foregroundChanged(i_foreground);
 }
 
 void Engine::checkShow(HWND i_hwnd) {

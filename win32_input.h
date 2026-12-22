@@ -24,6 +24,7 @@ public:
 	KeyState keyState(const ScanCode &i_scanCode, BYTE i_vkey = 0) override;
 	KeyState buttonState(MouseButton i_button) override;
 	bool isInjectionBlocked() override;
+	bool isOutOfReach(HWND i_hwnd) override;
 	bool cursorPos(POINT *o_pt) override;
 	bool moveCursor(const POINT &i_pt) override;
 

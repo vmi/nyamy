@@ -392,6 +392,9 @@ private:
                                                     on next handler wakeup */
 	std::atomic<bool> m_releaseAllRequested;	/** releaseAllKeys() on next
                                                     handler wakeup */
+	bool m_wasOutOfReach;			/** the foreground was last a window
+                                                    or a desktop this process
+                                                    has no hold over */
 	/** Modifier keys released by this engine, where the OS has not been seen
 	    to follow; see injectRelease().  Scan codes rather than keys, so that
 	    they outlive a change of the Setting. */
@@ -935,6 +938,17 @@ public:
 
 	/// request a forced key state resync (called on session unlock)
 	void unlocked();
+
+	/** Tell which window has come to the foreground.  Keys released in front
+	    of a more privileged one are not seen to be, so coming back from there
+	    requests a forced key state resync.  UI thread only. */
+	void foregroundChanged(HWND i_hwnd);
+
+	/** Tell that another desktop is on the screen, the one of the UAC prompt
+	    for example, or that this one is back.  i_foreground is the window in
+	    the foreground now, NULL while the other desktop is there.  Keys
+	    released over there are not seen to be either.  UI thread only. */
+	void desktopSwitched(HWND i_foreground);
 
 	/// associated window
 	void setAssociatedWndow(HWND i_hwnd) {

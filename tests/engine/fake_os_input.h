@@ -139,6 +139,15 @@ public:
 		return false;
 	}
 
+	bool isOutOfReach(HWND i_hwnd) override {
+		return i_hwnd == elevatedWindow();
+	}
+
+	/// a window isOutOfReach() says yes to; it does for no other
+	static HWND elevatedWindow() {
+		return reinterpret_cast<HWND>(static_cast<uintptr_t>(0xe1e0));
+	}
+
 	bool cursorPos(POINT *o_pt) override {
 		std::lock_guard<std::mutex> lock(m_mutex);
 		*o_pt = m_cursor;

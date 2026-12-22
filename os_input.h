@@ -118,6 +118,10 @@ public:
 	    to a more privileged process ?  Mouse hook thread only. */
 	virtual bool isInjectionBlocked() = 0;
 
+	/** Is input discarded while this window is in the foreground ?  Key events
+	    do not get to the keyboard hook then either.  Any thread. */
+	virtual bool isOutOfReach(HWND i_hwnd) = 0;
+
 	/// Where is the cursor ?  *o_pt is left alone when this fails.
 	virtual bool cursorPos(POINT *o_pt) = 0;
 
