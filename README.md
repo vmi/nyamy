@@ -1,5 +1,24 @@
 # NYamy - New Yamy
 
+NYamy は Windows 用のキーボードリマッパー (キー割り当て変更ソフト) です。タスクトレイに常駐してキー入力を横取りし、設定ファイルに書いた割り当てに従って、別のキー入力や操作に置き換えます。
+
+NYamy is a keyboard remapper for 64-bit Windows: per-application keymaps, Emacs-style key bindings, prefix keys and one-shot modifiers, configured in the `.mayu` format or in Ruby (mruby). It is a successor of "Mado tsukai no yuutsu" (mayu) and YAMY. The documentation is in Japanese.
+
+## できること
+
+- キーの入れ替えや置き換え (CapsLock を Ctrl にする、など)。Shift / Ctrl / Alt / Win の組み合わせごとに別の割り当てができます
+- アクティブなアプリケーション (ウィンドウのクラス名・タイトル) に応じて、割り当てを自動で切り替え
+- Emacs 風のキー操作、`C-x` のような 2 ストロークのキー、SandS などの One Shot モディファイヤ
+- 英語 104 キーボードと日本語 109 キーボードの、互いの配列での入力 (同梱のサンプル設定)
+- ウィンドウの移動・最大化・最前面化などの操作や、マウスのボタン・ホイールへの割り当て
+- 設定は `.mayu` 形式のほか、Ruby (mruby) の DSL で記述でき、条件分岐やユーザー定義関数も使えます
+
+ドライバを使わないので、インストールに管理者権限も再起動も要りません。64bit 版 Windows 専用です。
+
+配布物は [Releases](https://github.com/vmi/nyamy/releases) にあります。マニュアルは配布 zip の `doc/README-ja.html` です (原稿は [doc/src/manual-ja/](doc/src/manual-ja/))。
+
+## 由来
+
 本ソフトウェアは「[窓使いの憂鬱](https://sourceforge.net/projects/mayu/)」およびその派生ソフトウェア「YAMY」(※)をベースに大幅な修正を加えたものです。
 
 直接の派生元は以下になります。
