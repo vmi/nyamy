@@ -205,19 +205,19 @@ end
 
 ```mayu
 keymap "Global" do
-  # mod control += 英数
-  mod[:control] += "英数"
-  mod[:control] += ["英数", "E0英数"]   # 複数まとめて
+  # mod control += Applications
+  mod[:control] += "Applications"
+  mod[:control] += ["Applications", "RWindows"]   # 複数まとめて
 
-  # mod control -= CapsLock
-  mod[:control] -= "CapsLock"
+  # mod control -= RControl
+  mod[:control] -= "RControl"
 
   # mod shift = LShift RShift (再設定)
   mod[:shift] = ["LShift", "RShift"]
 
   # 真のモディファイヤ (!) や One Shot (!!, !!!) はキー名の前に付ける
   mod[:shift]   += "!!Space"      # SandS
-  mod[:control] += "!!!CapsLock"
+  mod[:control] += "!!!Applications"
 end
 ```
 
@@ -266,15 +266,24 @@ ScancodeMap.to["LeftControl"]   # この変換先を持つ変換元の配列。�
 
 順引き・逆引きとも `[]` で書きます。`ScancodeMap.to` 単体は逆引き用のオブジェクトを返すだけなので、`if ScancodeMap.to` のように真偽判定に使わないでください (常に真になります)。
 
-使用例: レジストリ側で [[CapsLock]] が入れ替え済みなら NYamy 側の入れ替えをスキップする。
+使用例: レジストリ側で [[Esc]] が入れ替え済みなら、NYamy 側の入れ替えをスキップする。
 
 ```mayu
-if ScancodeMap["CapsLock"].nil? && ScancodeMap.to["CapsLock"].empty?
-  defsubst "*CapsLock", to: "*LControl"
+if ScancodeMap["Esc"].nil? && ScancodeMap.to["Esc"].empty?
+  key["*Esc"] = "*半角/全角"
 end
 ```
 
 変換元・変換先のどちらか一方にでも現れていれば「レジストリ側で処理済み」と見なすため、上の例のように 2 つの条件を `&&` で並べます。
+
+使用例: レジストリ側で [[CapsLock]] を `E0-0x3a` に逃がしてあるときだけ、それを [[Control]] として使う (104 キーボードの場合)。[[CapsLock]] は離したことが NYamy に届かないキー ([`nls-keys`](#def_option_nls_keys) を参照) なので、そのままではモディファイヤにできません。
+
+```mayu
+if ScancodeMap["CapsLock"] == sc("E0-0x3a")
+  mod[:control] += "E0CapsLock"
+  key["*E0CapsLock"] = "*LControl"
+end
+```
 
 #### 自動定義シンボル `SCM-REMAP-ESC` / `SCM-REMAP-LCTRL` {#dsl_scm_symbols}
 
