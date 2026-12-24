@@ -89,13 +89,17 @@
     <ClCompile Include="..\tests\core\core_test_main.cpp" />
     <ClCompile Include="..\tests\core\test_log_buffer.cpp" />
     <ClCompile Include="..\tests\core\test_log_view.cpp" />
+    <ClCompile Include="..\tests\core\test_log_fold.cpp" />
     <!-- what they test -->
     <ClCompile Include="..\log_buffer.cpp" />
+    <ClCompile Include="..\log_fold.cpp" />
     <ClCompile Include="..\log_view.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\tests\core\core_test.h" />
     <ClInclude Include="..\log_buffer.h" />
+    <ClInclude Include="..\log_fold.h" />
+    <ClInclude Include="..\log_unit.h" />
     <ClInclude Include="..\log_view.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

@@ -9,6 +9,7 @@
 #  include "stringtool.h"
 #  include "multithread.h"
 #  include "log_level.h"
+#  include "log_unit.h"
 #  include <algorithm>
 #  include <atomic>
 #  include <mutex>
@@ -68,6 +69,14 @@
     its own with no braces.  A block opened inside a block of the same thread
     gets no braces either: its body is simply indented one step further, so
     that one top level block stays one unit for the reader.</p>
+
+    <p><b>Units.</b>  The reader folds repeats (LogFold), for which it needs
+    to know where each unit - a line outside any block, or a top level block
+    - ends.  That is known here and cannot be told from the text, so the text
+    is handed over with a LogUnit for each unit.  A writer can also mark what
+    it writes to be kept as it is, never folded, with passThrough(); the date
+    line is marked so here, and a change of threshold adds a unit with no
+    text that ends any repeat.</p>
 */
 
 template<class T, size_t SIZE = 1024,
@@ -92,6 +101,8 @@ private:
 	static const size_t TIME_LENGTH = 13;
 	/// characters in "L| ", the part a block line is written with
 	static const size_t LEVEL_LENGTH = PREFIX_LENGTH - TIME_LENGTH;
+	static_assert(TIME_LENGTH == kLogTimeLength,
+				  "the reader skips exactly the time when it compares units");
 
 	/** The block one thread has open.  A slot is reused once it is closed, and
 	    its text keeps its capacity.
@@ -107,6 +118,7 @@ private:
 		size_t m_lines;			/// complete lines in m_text
 		bool m_atLineStart;		/// next kept character starts a new line
 		bool m_isHeaderNext;	/// the line about to start is a header
+		unsigned m_flags;		/// LogUnitFlag bits for the whole block
 
 		///
 		Block()
@@ -115,7 +127,8 @@ private:
 				m_level(LogLevel::Info),
 				m_lines(0),
 				m_atLineStart(true),
-				m_isHeaderNext(false) {
+				m_isHeaderNext(false),
+				m_flags(0) {
 		}
 	};
 
@@ -146,6 +159,16 @@ private:
 	    very most.  Grown when none is free, and never shrunk. */
 	std::vector<Block> m_blocks;
 
+	/** Where each unit in m_str ends and how it is to be treated, handed to
+	    the reader with the text.  The units are known here and nowhere
+	    else: a reader looking for them in the text would have to guess, and
+	    a user's log line can end in " {" as well as a block's header. */
+	std::vector<LogUnit> m_units;
+	/// LogUnitFlag bits for what the current acquire()/release() writes
+	unsigned m_msgFlags;
+	/// LogUnitFlag bits gathered by the line outside any block in m_str
+	unsigned m_lineFlags;
+
 	/// true while a notification has been posted but not yet drained
 	bool m_notifyPending;
 
@@ -173,6 +196,8 @@ public:
 			m_msgLevel(LogLevel::Info),
 			m_atLineStart(true),
 			m_notifyPending(false),
+			m_msgFlags(0),
+			m_lineFlags(0),
 			m_cachedSecond(0),
 			m_cachedYear(0),
 			m_cachedMonth(0),
@@ -226,20 +251,56 @@ public:
 	    path - happens outside the lock.  That is the point.  While it runs,
 	    writers append to the fresh buffer rather than waiting behind the
 	    control.</p>
+
+	    <p>io_units gets where each unit of the text ends and how it is to be
+	    treated (LogUnit), swapped in the same way.</p>
 	*/
-	void takeString(String *io_str) {
+	void takeString(String *io_str, std::vector<LogUnit> *io_units) {
 		std::lock_guard<std::recursive_mutex> lock(m_mutex);
 		io_str->clear();
 		io_str->swap(m_str);
+		io_units->clear();
+		io_units->swap(m_units);
 		// Cleared while still holding the lock.  A writer that publishes
 		// after this point must post a notification of its own: this one is
 		// already spoken for and its text has left.
 		m_notifyPending = false;
 	}
 
-	/// set the threshold; messages above it are dropped as they are written
+	/// hand the pending text over without its units, which are dropped
+	void takeString(String *io_str) {
+		std::lock_guard<std::recursive_mutex> lock(m_mutex);
+		io_str->clear();
+		io_str->swap(m_str);
+		m_units.clear();
+		m_notifyPending = false;
+	}
+
+	/** Set the threshold; messages above it are dropped as they are written.
+
+	    A change ends any repeat the reader is folding: the lines dropped
+	    meanwhile would otherwise not be there to end it, and what came before
+	    and after would read as one run.  Marked here rather than by the
+	    reader so that it lands between the lines written either side of it,
+	    including those not handed over yet. */
 	void setThreshold(LogLevel i_threshold) {
+		std::lock_guard<std::recursive_mutex> lock(m_mutex);
+		if (m_threshold.load(std::memory_order_relaxed) == i_threshold)
+			return;
 		m_threshold.store(i_threshold, std::memory_order_relaxed);
+		const LogUnit u = { m_str.size(), LogUnit_break };
+		m_units.push_back(u);
+	}
+
+	/** Keep what this acquire()/release() writes from here on as it is,
+	    never folded into a repeat (LogUnit_passThrough).  Inside a block it
+	    marks the whole block.  Call it holding the lock; release() lets it
+	    go, as it does the level. */
+	void passThrough() {
+		sync();					// what is written so far is not marked
+		m_msgFlags |= LogUnit_passThrough;
+		if (Block *b = findBlock(GetCurrentThreadId()))
+			b->m_flags |= LogUnit_passThrough;
 	}
 
 	///
@@ -325,12 +386,14 @@ public:
 	virtual void acquire() {
 		m_mutex.lock();
 		m_msgLevel = LogLevel::Info;
+		m_msgFlags = 0;
 	}
 
 	/// begin writing
 	virtual void acquire(LogLevel i_level) {
 		m_mutex.lock();
 		m_msgLevel = i_level;
+		m_msgFlags = 0;
 	}
 
 	/// end writing
@@ -340,6 +403,7 @@ public:
 		sync();
 		notify();
 		m_msgLevel = LogLevel::Info;
+		m_msgFlags = 0;
 #pragma warning(suppress: 26110) // m_mutex is locked in acquire() and release() is called only after acquire()
 		m_mutex.unlock();
 	}
@@ -386,6 +450,10 @@ private:
 				}
 				atLineStart = false;
 			}
+			if (b)
+				b->m_flags |= m_msgFlags;
+			else
+				m_lineFlags |= m_msgFlags;
 			const T *p = std::find(i_p, end, nl);
 			if (p == end) {
 				out.append(i_p, static_cast<size_t>(end - i_p));
@@ -394,10 +462,21 @@ private:
 				out.append(i_p, static_cast<size_t>(p - i_p) + 1);
 				i_p = p + 1;
 				atLineStart = true;
-				if (b)
+				if (b) {
 					++ b->m_lines;
+				} else {
+					// a line outside any block is a unit of its own
+					endUnit(m_lineFlags);
+					m_lineFlags = 0;
+				}
 			}
 		}
+	}
+
+	/// the text in m_str up to here is a unit
+	void endUnit(unsigned i_flags) {
+		const LogUnit u = { m_str.size(), i_flags };
+		m_units.push_back(u);
 	}
 
 	/// two spaces per enclosing block; a header belongs to the one around it
@@ -449,12 +528,15 @@ private:
 				appendLevel(&m_str, io_b->m_level);
 				m_str.append(closing, NUMBER_OF(closing));
 			}
+			// the whole block is one unit, however many lines it has
+			endUnit(io_b->m_flags);
 		}
 
 		io_b->m_owner = 0;
 		io_b->m_text.clear();
 		io_b->m_lines = 0;
 		io_b->m_atLineStart = true;
+		io_b->m_flags = 0;
 	}
 
 	/// write two decimal digits
@@ -554,6 +636,8 @@ private:
 		d = std::fill_n(d, DATE_RULE_LENGTH, static_cast<T>('-'));
 		*d ++ = static_cast<T>('\n');
 		m_str.append(date, NUMBER_OF(date));
+		// a unit of its own, kept as it is: folding it would lose the date
+		endUnit(LogUnit_passThrough);
 	}
 };
 
@@ -624,6 +708,16 @@ public:
 	/// hand the pending text over; see basic_msgbuf::takeString()
 	void takeString(String *io_str) {
 		m_streamBuf.takeString(io_str);
+	}
+
+	/// hand the pending text over with its units
+	void takeString(String *io_str, std::vector<LogUnit> *io_units) {
+		m_streamBuf.takeString(io_str, io_units);
+	}
+
+	/// keep what is written from here on as it is; see basic_msgbuf
+	void passThrough() {
+		m_streamBuf.passThrough();
 	}
 
 	/// open a block; see basic_msgbuf::beginBlock()

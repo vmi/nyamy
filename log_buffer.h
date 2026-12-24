@@ -5,6 +5,9 @@
 #ifndef _LOG_BUFFER_H
 #  define _LOG_BUFFER_H
 
+#  include "log_fold.h"
+#  include "log_unit.h"
+
 #  include <string>
 #  include <vector>
 
@@ -36,6 +39,14 @@
     none is needed - one absurdly long line simply occupies the ring and
     pushes the rest out, which is the same bound as everything else.</p>
 
+    <p><b>Repeats are folded on the way in</b> (LogFold).  The ring only ever
+    takes text that can no longer change, so everything above holds for it
+    unchanged.  The few units at the end that a repeat may still fold - a
+    count still going up, the first half of a pair's next round - are held
+    apart, as tail(), which a viewer shows after the ring and replaces
+    whenever tailVersion() moves.  Text taken without its units (add() of a
+    plain string) ends any repeat and goes into the ring as it is.</p>
+
     <p>Not synchronised.  Everything that touches this - the drain, the view
     refresh, clearing - runs on the UI thread.  Moving the drain off that
     thread means giving this a lock.</p>
@@ -50,6 +61,11 @@ class LogBuffer
 	    CRLF where this holds LF, so the two lengths differ by exactly the
 	    number of newlines between them. */
 	unsigned long long m_droppedNewlines;
+	LogFold m_fold;						/// repeats that may still be folded
+	/** The start of a line whose unit had not ended when the text was taken;
+	    the rest comes with the next. */
+	std::wstring m_partial;
+	std::wstring m_commit;				/// reused: what m_fold hands out
 
 private:
 	LogBuffer(const LogBuffer &) = delete;		///
@@ -59,12 +75,18 @@ public:
 	/// i_maxChars of 0 is treated as 1: the arithmetic below needs a slot
 	explicit LogBuffer(size_t i_maxChars);
 
-	/** Take a chunk of drained text.
+	/** Take drained text with the units basic_msgbuf marked in it, folding
+	    repeats.
 
-	    The chunk may begin and end anywhere, including in the middle of a
-	    line: one line is often written by several separate
-	    acquire()/release() pairs.
-	*/
+	    The text may end in the middle of a line, past the last unit: that
+	    line is held back until the rest of it comes with the next call. */
+	void add(const std::wstring &i_text, const std::vector<LogUnit> &i_units);
+
+	/** Take text as it is, with nothing known about its units.
+
+	    Any repeat ends first, so that what is held is kept in the order it
+	    came.  The text may begin and end anywhere, including in the middle of
+	    a line. */
 	void add(const wchar_t *i_text, size_t i_length);
 
 	///
@@ -74,6 +96,18 @@ public:
 
 	/// drop everything, keeping the buffer itself
 	void clear();
+
+	/** The end of the log that a repeat may still change, to be shown after
+	    the ring.  Never evicted, and not counted in size() or the sequence
+	    numbers: it has not been kept yet. */
+	const std::wstring &tail() const {
+		return m_fold.tail();
+	}
+
+	/// differs from what it was whenever tail() may have changed
+	unsigned long long tailVersion() const {
+		return m_fold.version();
+	}
 
 	/// sequence number of the oldest character held
 	unsigned long long firstSeq() const {
@@ -109,6 +143,12 @@ private:
 	size_t freeChars() const {
 		return m_chars.size() - size();
 	}
+
+	/// put text that can no longer change into the ring
+	void keep(const wchar_t *i_text, size_t i_length);
+
+	/// keep what m_fold has handed out, and empty m_commit for next time
+	void keepCommitted();
 
 	/// evict whole lines until i_needed characters will fit
 	void makeRoom(size_t i_needed);

@@ -17,6 +17,7 @@
 #  include "symbols.h"
 #  include "setting.h"
 #  include "multithread.h"
+#  include "msgstream.h"
 #  include <atomic>
 #  include <future>
 #  include <functional>
@@ -31,7 +32,7 @@ class ScripterManager
 {
 public:
 	/// i_hwndNotify: Window to notify Setting completion (mayu's tasktray window)
-	ScripterManager(SyncObject *i_soLog, std::wostream *i_log, HWND i_hwndNotify);
+	ScripterManager(womsgstream *i_log, HWND i_hwndNotify);
 	~ScripterManager();
 
 	/// Start (or restart) the scripter process asynchronously.
@@ -117,8 +118,7 @@ private:
 
 	bool m_quitSent;
 
-	SyncObject *m_soLog;
-	std::wostream   *m_log;
+	womsgstream *m_log;
 	HWND        m_hwndNotify;
 
 	ExecKeySeqCallback m_execKeySeqCallback;

@@ -65,10 +65,8 @@ void ScripterManager::clearPendingSetting()
 // ScripterManager
 //=============================================================================
 
-ScripterManager::ScripterManager(SyncObject *i_soLog, std::wostream *i_log,
-                                 HWND i_hwndNotify)
-	: m_soLog(i_soLog)
-	, m_log(i_log)
+ScripterManager::ScripterManager(womsgstream *i_log, HWND i_hwndNotify)
+	: m_log(i_log)
 	, m_hwndNotify(i_hwndNotify)
 	, m_hCtrlWrite(INVALID_HANDLE_VALUE)
 	, m_hDataRead(INVALID_HANDLE_VALUE)
@@ -115,7 +113,7 @@ void ScripterManager::sendQuit()
 			if (m_ctrlStreambuf && m_ctrlStreambuf->wasBlocked()) {
 				m_ctrlStreambuf->clearBlocked();
 				if (m_log) {
-					Acquire a(m_soLog, LogLevel::Warn);
+					Acquire a(m_log, LogLevel::Warn);
 					*m_log << L"ScripterManager: ctrl pipe full; Quit not "
 					          L"delivered (closing the pipe still signals it)"
 					       << std::endl;
@@ -160,7 +158,7 @@ void ScripterManager::forceStop(DWORD i_graceMillisec)
 	// held alive by an error dialog.  Kill it rather than let it outlive nyamy.
 	if (m_hScripterProcess) {
 		if (m_log) {
-			Acquire a(m_soLog, LogLevel::Warn);
+			Acquire a(m_log, LogLevel::Warn);
 			*m_log << L"ScripterManager: scripter did not exit; terminating."
 			       << std::endl;
 		}
@@ -414,7 +412,7 @@ bool ScripterManager::launchScripter(const wstringi &configName,
 	    !createNamedPipePair(true,  kDataPipeBufSize, &m_hDataRead,  &hDataWrite) ||
 	    !createNamedPipePair(true,  kMsgPipeBufSize,  &m_hMsgRead,   &hMsgWrite)) {
 		if (m_log) {
-			Acquire a(m_soLog, LogLevel::Error);
+			Acquire a(m_log, LogLevel::Error);
 			*m_log << L"ScripterManager: cannot create pipes" << std::endl;
 		}
 		closePipeHandle(&hNul);
@@ -445,7 +443,7 @@ bool ScripterManager::launchScripter(const wstringi &configName,
 		cmdLineStr = expandVars(iniCmdLine, &unknownVars);
 		for (const auto &uv : unknownVars) {
 			if (m_log) {
-				Acquire a(m_soLog, LogLevel::Warn);
+				Acquire a(m_log, LogLevel::Warn);
 				*m_log << L"cmdLine: unknown variable: ${" << uv << L"}" << std::endl;
 			}
 		}
@@ -534,7 +532,7 @@ bool ScripterManager::launchScripter(const wstringi &configName,
 
 	if (!result) {
 		if (m_log) {
-			Acquire a(m_soLog, LogLevel::Error);
+			Acquire a(m_log, LogLevel::Error);
 			*m_log << L"ScripterManager: failed to start " << cmdLineStr
 			       << L" (error " << lastErr << L")" << std::endl;
 		}
@@ -559,7 +557,7 @@ bool ScripterManager::launchScripter(const wstringi &configName,
 		m_hMsgThread  = (HANDLE)_beginthreadex(NULL, 0, msgThread,  this, 0, &tid);
 
 		if (m_log) {
-			Acquire a(m_soLog, LogLevel::Info);
+			Acquire a(m_log, LogLevel::Info);
 			*m_log << L"ScripterManager: started " << cmdLineStr << std::endl;
 		}
 
@@ -602,7 +600,7 @@ void ScripterManager::execUserFunc(const wstringi &name,
 	if (m_ctrlStreambuf && m_ctrlStreambuf->wasBlocked()) {
 		m_ctrlStreambuf->clearBlocked();
 		if (m_log) {
-			Acquire a(m_soLog, LogLevel::Warn);
+			Acquire a(m_log, LogLevel::Warn);
 			*m_log << L"ScripterManager: ctrl pipe full; discarded "
 			          L"ExecUserFunc(" << name << L")" << std::endl;
 		}
@@ -627,7 +625,7 @@ void ScripterManager::runReader()
 	std::istream pipeStream(&rsb);
 	CmdStreamReader reader(pipeStream);
 
-	CmdProcessor processor(m_soLog, m_log);
+	CmdProcessor processor(m_log, m_log);
 	processor.onCommit([this](std::shared_ptr<Setting> s) {
 		// Hand the Setting over through the static single slot and notify with
 		// an empty payload.  If the notification is lost, or superseded by a
@@ -679,7 +677,10 @@ void ScripterManager::runMsgReader()
 		if (m_log) {
 			// Filtered again here: the scripter drops what it can, but a line
 			// written before it saw SetLogLevel is already on its way.
-			Acquire a(m_soLog, level);
+			Acquire a(m_log, level);
+			// Kept as it is, never folded: what the scripter says, the log
+			// lines of the user's own script among it, is shown line for line.
+			m_log->passThrough();
 			*m_log << L"[scripter] " << wline << std::endl;
 		}
 	}

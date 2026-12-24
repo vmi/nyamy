@@ -60,7 +60,57 @@ void LogBuffer::makeRoom(size_t i_needed)
 }
 
 
+void LogBuffer::add(const std::wstring &i_text,
+					const std::vector<LogUnit> &i_units)
+{
+	size_t begin = 0;
+	for (const LogUnit &u : i_units) {
+		const size_t end = std::min(std::max(u.m_end, begin), i_text.size());
+		const wchar_t *p = i_text.c_str() + begin;
+		const size_t n = end - begin;
+		begin = end;
+
+		if (u.m_flags & LogUnit_break) {
+			// A break carries no text of its own.  Any found before it is a
+			// line that had not ended, and stays one.
+			m_partial.append(p, n);
+			m_fold.breakRun(&m_commit);
+			continue;
+		}
+		if (m_partial.empty()) {
+			m_fold.add(p, n, (u.m_flags & LogUnit_passThrough) != 0,
+					   &m_commit);
+		} else {
+			m_partial.append(p, n);
+			m_fold.add(m_partial.c_str(), m_partial.size(),
+					   (u.m_flags & LogUnit_passThrough) != 0, &m_commit);
+			m_partial.clear();
+		}
+	}
+	if (begin < i_text.size())
+		m_partial.append(i_text, begin, std::wstring::npos);
+	keepCommitted();
+}
+
+
 void LogBuffer::add(const wchar_t *i_text, size_t i_length)
+{
+	m_fold.breakRun(&m_commit);
+	keepCommitted();
+	keep(i_text, i_length);
+}
+
+
+void LogBuffer::keepCommitted()
+{
+	if (!m_commit.empty()) {
+		keep(m_commit.c_str(), m_commit.size());
+		m_commit.clear();
+	}
+}
+
+
+void LogBuffer::keep(const wchar_t *i_text, size_t i_length)
 {
 	const size_t cap = m_chars.size();
 
@@ -98,6 +148,11 @@ void LogBuffer::clear()
 	// Sequence numbers carry on rather than restarting: one held from before
 	// the clear has to read as "gone", not as somewhere else.
 	m_firstSeq = m_endSeq;
+
+	// What was not kept yet goes too.  A line still being written is not
+	// dropped: its rest is on the way, and would arrive without its start.
+	m_fold.clear();
+	m_commit.clear();
 }
 
 

@@ -17,16 +17,25 @@ struct LogViewUpdate {
 	bool m_isRebuild;
 	/// characters to remove from the front
 	size_t m_dropChars;
-	/// text to add at the end, or the whole text when m_isRebuild
+	/** characters near the end to be replaced by m_append, after the front
+	    has been dropped.  They end m_keepChars before the end.  Not used
+	    when m_isRebuild. */
+	size_t m_replaceChars;
+	/// characters at the very end left as they are, after those replaced
+	size_t m_keepChars;
+	/// what replaces m_replaceChars, or the whole text when m_isRebuild
 	std::wstring m_append;
 
 	///
-	LogViewUpdate() : m_isRebuild(false), m_dropChars(0) {
+	LogViewUpdate()
+			: m_isRebuild(false), m_dropChars(0), m_replaceChars(0),
+			m_keepChars(0) {
 	}
 
 	/// nothing to do
 	bool isEmpty() const {
-		return !m_isRebuild && m_dropChars == 0 && m_append.empty();
+		return !m_isRebuild && m_dropChars == 0 && m_replaceChars == 0 &&
+			   m_append.empty();
 	}
 };
 
@@ -47,6 +56,17 @@ struct LogViewUpdate {
     the number of newlines between them; LogBuffer counts the newlines it
     evicts so that this stays exact without keeping a copy of what went.</p>
 
+    <p>The end is the one exception.  After the ring the control shows the
+    buffer's tail(): the few units a repeat may still fold, which are not
+    kept yet and change in place - a count going up, the first half of a
+    pair's next round absorbed into it.  Whenever the tail or the ring has
+    moved, what is at the end now - whatever was kept since, and the tail -
+    is compared with the tail that was shown, and only the part between
+    what they share at the front and what they share at the back is
+    replaced.  A count going up replaces the count and the time in its
+    brackets and nothing else, so the control repaints a few characters of
+    one line rather than lines, and has nothing to scroll.</p>
+
     <p>A rebuild is asked for when what is shown and what is held no longer
     overlap - the dialog was hidden long enough for all of it to be evicted -
     and after reset(), which the dialog calls when the control being described
@@ -61,10 +81,16 @@ class LogView
 	unsigned long long m_shownEndSeq;
 	/// LogBuffer::droppedNewlines() as of the last update
 	unsigned long long m_shownDroppedNewlines;
+	/// LogBuffer::tailVersion() of the tail shown
+	unsigned long long m_shownTailVersion;
+	/// the tail shown, at the end of the control, in its characters (CRLF)
+	std::wstring m_shownTail;
 	/// next update() replaces everything
 	bool m_needsRebuild;
 	/// reused so that a refresh does not reallocate
 	std::wstring m_scratch;
+	/// reused: the end as it is now, in the control's characters
+	std::wstring m_fresh;
 
 public:
 	///
@@ -86,6 +112,10 @@ private:
 
 	/// produce the whole text and start the bookkeeping over
 	void buildAll(const LogBuffer &i_buffer, LogViewUpdate *o_update);
+
+	/** tell the control to turn the tail it shows into what the end is now -
+	    what was kept since and the tail - touching only what differs */
+	void replaceTail(const LogBuffer &i_buffer, LogViewUpdate *o_update);
 
 	/// copy i_from to o_out, turning each LF into CRLF
 	static void expandNewlines(const std::wstring &i_from, std::wstring *o_out);

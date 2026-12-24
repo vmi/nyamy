@@ -2,8 +2,9 @@
 // test_log_view.cpp
 //
 // The invariant LogView exists to maintain: applying what it reports, in
-// order, leaves the control holding exactly what the buffer holds with each
-// LF turned into CRLF - however many updates were skipped in between.
+// order, leaves the control holding exactly what the buffer holds - the ring
+// and then the tail a repeat may still change - with each LF turned into
+// CRLF, however many updates were skipped in between.
 //
 // LogView makes no Win32 call, so the edit control is a std::wstring here and
 // this exercises the shipped code rather than a copy of it.
@@ -13,7 +14,9 @@
 #include "log_buffer.h"
 #include "log_view.h"
 
+#include <iterator>
 #include <string>
+#include <vector>
 
 
 namespace {
@@ -37,7 +40,12 @@ public:
 		CORE_CHECK(i_update.m_dropChars <= m_text.size(),
 				   "the drop fits within what is shown");
 		m_text.erase(0, i_update.m_dropChars);
-		m_text += i_update.m_append;
+		CORE_CHECK(i_update.m_replaceChars + i_update.m_keepChars <=
+				   m_text.size(),
+				   "what is replaced near the end fits within what is shown");
+		const size_t to = m_text.size() - i_update.m_keepChars;
+		m_text.replace(to - i_update.m_replaceChars, i_update.m_replaceChars,
+					   i_update.m_append);
 	}
 
 	///
@@ -52,6 +60,7 @@ std::wstring expected(const LogBuffer &i_b)
 {
 	std::wstring raw;
 	i_b.copyRange(i_b.firstSeq(), i_b.endSeq(), &raw);
+	raw += i_b.tail();
 	std::wstring s;
 	for (size_t i = 0; i < raw.size(); ++ i) {
 		if (raw[i] == L'\n')
@@ -68,6 +77,13 @@ unsigned nextRandom()
 {
 	g_seed = g_seed * 1103515245u + 12345u;
 	return (g_seed >> 16) & 0x7fff;
+}
+
+
+/// the whole of i_text as one unit
+std::vector<LogUnit> unitsOf(const std::wstring &i_text)
+{
+	return std::vector<LogUnit>(1, LogUnit{ i_text.size(), 0 });
 }
 
 
@@ -294,6 +310,86 @@ void runLogViewTests()
 			}
 		}
 		CORE_CHECK(ok, "the view survives clears at arbitrary points");
+	}
+
+	// A repeat that counts on changes only the tail, which is replaced in
+	// place rather than appended to.
+	{
+		LogBuffer b(4096);
+		LogView v;
+		FakeEdit e;
+		const std::wstring a1 = L"00:00:01.000|D| A\n";
+		const std::wstring a2 = L"00:00:02.000|D| A\n";
+		b.add(a1, unitsOf(a1));
+		refresh(&v, &e, b);
+		CORE_CHECK(e.text() == L"00:00:01.000|D| A\r\n", "the first shown");
+		LogViewUpdate u;
+		b.add(a2, unitsOf(a2));
+		v.update(b, &u);
+		CORE_CHECK(!u.m_isRebuild && u.m_dropChars == 0,
+				   "a repeat is no rebuild and evicts nothing");
+		CORE_CHECK(u.m_replaceChars == 0 && u.m_keepChars == 2 &&
+				   u.m_append == L" (x2 00:00:02.000)",
+				   "only the count goes in, before the line's CRLF");
+		e.apply(u);
+		CORE_CHECK(e.text() == L"00:00:01.000|D| A (x2 00:00:02.000)\r\n",
+				   "the line now has its count");
+		CORE_CHECK(e.text() == expected(b), "matches the buffer");
+
+		const std::wstring a3 = L"00:00:03.000|D| A\n";
+		b.add(a3, unitsOf(a3));
+		v.update(b, &u);
+		CORE_CHECK(u.m_append == L"3 00:00:03" && u.m_replaceChars == 10,
+				   "counting on replaces what differs in the brackets alone");
+		e.apply(u);
+		CORE_CHECK(e.text() == expected(b), "and matches the buffer");
+	}
+
+	// Units that settle move from the tail into the ring without being shown
+	// twice, and the drop at the front never reaches into the tail.  Units of
+	// a few kinds, some passing through, some breaking the run, a ring small
+	// enough to evict, and refreshes skipped at random.
+	{
+		static const wchar_t *const kinds[] = {
+			L"A", L"B", L"A", L"B", L"C", L"long one\n00:00:00.000|D| }",
+		};
+		bool ok = true;
+		for (int trial = 0; trial < 200 && ok; ++ trial) {
+			LogBuffer b(16 + (nextRandom() % 200));
+			LogView v;
+			FakeEdit e;
+			for (int step = 0; step < 120 && ok; ++ step) {
+				std::wstring text;
+				std::vector<LogUnit> units;
+				const int n = 1 + nextRandom() % 3;
+				for (int i = 0; i < n; ++ i) {
+					const unsigned r = nextRandom() % 20;
+					if (r == 0) {
+						units.push_back({ text.size(), LogUnit_break });
+						continue;
+					}
+					text += L"00:00:00.000|D| ";
+					text += kinds[nextRandom() % std::size(kinds)];
+					text += L"\n";
+					units.push_back(
+						{ text.size(), (r == 1) ? LogUnit_passThrough : 0u });
+				}
+				if ((nextRandom() % 29) == 0)
+					b.clear();
+				else
+					b.add(text, units);
+				if ((nextRandom() % 2) != 0)
+					continue;		// this refresh was skipped
+				refresh(&v, &e, b);
+				if (e.text() != expected(b)) {
+					printf("  tail trial %d step %d\n", trial, step);
+					printf("  got      : [%ls]\n", e.text().c_str());
+					printf("  expected : [%ls]\n", expected(b).c_str());
+					ok = false;
+				}
+			}
+		}
+		CORE_CHECK(ok, "the view follows a tail that changes in place");
 	}
 
 	// LogFollow: scrolling away from the end stops the refreshes, and getting

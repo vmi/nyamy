@@ -84,6 +84,7 @@ public:
 					titleName[0] = L'\0';
 				LogBlock block(m_data.m_engine->m_log, LogLevel::Info);
 				Acquire a(&m_data.m_engine->m_log, LogLevel::Info);
+				m_data.m_engine->m_log.passThrough();	// asked for: never folded
 				m_data.m_engine->m_log << L"WindowInfo" << std::endl;
 				m_data.m_engine->m_log << L"HWND:     " << std::hex
 				<< static_cast<DWORD>(reinterpret_cast<uintptr_t>(i_hwndTarget))
