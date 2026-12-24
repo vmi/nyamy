@@ -688,7 +688,7 @@ NYamy は以下の 3 つのフォルダを使い分けます。それぞれ環�
 | `NYAMY_CONFIG` | `%LOCALAPPDATA%\NYamy\Config` | 自分用の設定ファイル、`nyamy.ini` |
 | `NYAMY_HOME` | `%LOCALAPPDATA%\NYamy` | 自分用のデータ。`Lib` サブフォルダは `.rb` ライブラリ置き場 |
 
-設定ファイルは `NYAMY_CONFIG`、`NYAMY_ROOT` の順に検索されます。<strong>カレントディレクトリは検索されません。</strong>自分用の設定ファイルは `%LOCALAPPDATA%\NYamy\Config` に置いてください。タスクトレイメニューの<span class="menu-item">(ホームディレクトリから)</span>は、このフォルダから `.mayu.rb` を読み込みます。
+設定ファイルは `NYAMY_CONFIG`、`NYAMY_ROOT` の順に検索されます。<strong>カレントディレクトリは検索されません。</strong>自分用の設定ファイルは `%LOCALAPPDATA%\NYamy\Config` に置いてください。NYamy が読み込む設定ファイルは `dot.mayu.rb` ([`cmdLine`](#cmdline) で変更できます) なので、このフォルダに `dot.mayu.rb` を置けば、インストール先の `dot.mayu.rb` の代わりにそれが読み込まれます。
 
 なお、`.mayu.rb` の `load` / `require` の検索順はこれとは少し異なります。詳しくは [`load` / `require`](#dsl_load) を参照してください。
 
@@ -697,8 +697,10 @@ NYamy は以下の 3 つのフォルダを使い分けます。それぞれ環�
 設定ファイルを読み込むのは、NYamy 本体が起動する `nyamy-scripter.exe` という別プロセスです。その起動コマンドラインは `nyamy.ini` の `cmdLine` で変更できます。
 
 ```ini
-cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe .mayu.rb"
+cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe dot.mayu.rb"
 ```
+
+以前のバージョンで作られた `nyamy.ini` では、この行の末尾が `.mayu.rb` になっています。設定フォルダに `.mayu.rb` が無いと「script not found」で設定が読み込まれないので、`dot.mayu.rb` に書き換えてください。
 
 実行ファイルから引数まで、コマンドライン**全体**を書きます。`${変数名}` の形で任意の環境変数を展開できます。未定義の変数は空文字列に展開され、ログに警告が出ます。`%変数名%` の形式は使えません。
 
@@ -713,7 +715,7 @@ cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe .mayu.rb"
 | `--version` | バージョンを表示する |
 
 ```ini
-cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe -I ${HOME}\nyamy-lib -D MYFLAG .mayu.rb"
+cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe -I ${HOME}\nyamy-lib -D MYFLAG dot.mayu.rb"
 ```
 
 `-I` に相対パスを指定するとエラーになります。カレントディレクトリを基準にしてしまうと、NYamy がどこから起動されたかで設定の内容が変わってしまうためです。`${NYAMY_HOME}` などを使って絶対パスで指定してください。

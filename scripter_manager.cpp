@@ -430,7 +430,10 @@ bool ScripterManager::launchScripter(const wstringi &configName,
 	// program speaking the scripter protocol can be substituted.  When absent,
 	// fall back to nyamy-scripter.exe next to nyamy.exe.  The script argument
 	// belongs on the command line either way: the scripter has no default
-	// script of its own and exits with a usage message without one.
+	// script of its own and exits with a usage message without one.  The
+	// default names dot.mayu.rb, the top-level sample that ships next to
+	// nyamy.exe; a copy of it in the config directory is found first and
+	// takes its place.
 	wstringi iniCmdLine;
 	{
 		IniFile ini;
@@ -448,7 +451,7 @@ bool ScripterManager::launchScripter(const wstringi &configName,
 			}
 		}
 	} else {
-		cmdLineStr = L"\"" + NYamyPaths::root() + L"\\nyamy-scripter.exe\" .mayu.rb";
+		cmdLineStr = L"\"" + NYamyPaths::root() + L"\\nyamy-scripter.exe\" dot.mayu.rb";
 	}
 
 	// build an environment block that includes NYS_CTRL and NYS_CMD
