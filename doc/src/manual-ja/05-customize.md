@@ -641,6 +641,45 @@ def option delay-of !!! = ⟨DELAY⟩
 
 デフォルトでは `⟨DELAY⟩` は 0 です。
 
+#### オプション (`mouse-event`) {#def_option_mouse_event}
+
+マウスのボタンとホイールを、キーと同じように割り当てられるようにします。
+
+```mayu
+def option mouse-event = true
+```
+
+デフォルトは無効です。有効にすると、マウスのイベントは `E1-` の付いた疑似的なスキャンコードを持つキーとして扱われます。付属の `109.mayu.rb` / `104.mayu.rb` には次のキー名が定義されています。
+
+| キー名 | スキャンコード | イベント |
+|---|---|---|
+| `Drag` | `E1-0x00` | ドラッグ ([`drag-threshold`](#def_option_drag_threshold) を参照) |
+| `LButton` | `E1-0x01` | 左ボタン |
+| `RButton` | `E1-0x02` | 右ボタン |
+| `MButton` | `E1-0x03` | 中ボタン |
+| `WheelForward` | `E1-0x04` | ホイールを奥へ回す |
+| `WheelBackward` | `E1-0x05` | ホイールを手前に回す |
+| `XButton1` | `E1-0x06` | X ボタン 1 |
+| `XButton2` | `E1-0x07` | X ボタン 2 |
+| `TiltRight` | `E1-0x08` | 横スクロール (チルト) 右 |
+| `TiltLeft` | `E1-0x09` | 横スクロール (チルト) 左 |
+
+`WheelForward` / `WheelBackward` / `TiltRight` / `TiltLeft` には離すという操作が無いので、押下と解放が続けて発生します。そのため、これらをモディファイヤにすることはできません。
+
+管理者権限のウィンドウがアクティブな間は、マウスの割り当ては効きません ([管理者権限について](#install_admin))。
+
+#### オプション (`drag-threshold`) {#def_option_drag_threshold}
+
+[`mouse-event`](#def_option_mouse_event) の `Drag` が発生するまでの、マウスの移動距離を指定します。
+
+```mayu
+def option drag-threshold = ⟨距離⟩
+```
+
+いずれかのボタンを押したまま、押した位置から `⟨距離⟩` より遠くへマウスを動かすと `Drag` が押され、ドラッグを始めたボタンを離すと `Drag` が離されます。`⟨距離⟩` は 96 dpi を基準にしたピクセル数で、モニタの拡大率に合わせて換算されます。
+
+デフォルトは 0 で、0 のときは `Drag` は発生しません。
+
 #### オプション (`nls-keys`) {#def_option_nls_keys}
 
 キーを離したイベントが NYamy に届かないキーのスキャンコードを指定します。
