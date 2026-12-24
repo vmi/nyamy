@@ -765,9 +765,7 @@ key["C-F1"] = "&ExecUserFunc(NotifyTime)"
 
 #### 方法 B: `@FuncName` プレフィックス
 
-`@Name` / `@Name(arg, ...)` を `&ExecUserFunc(Name[, arg, ...])` と同じ関数呼び出しにする糖衣構文。バインディング層での置換ではなく、アクション文字列の構文解析 (`MayuParser`) に実装されているので、`.mayu` でも使える。`nys_exec_keyseq()` は `@` を含むアクションを `&ExecUserFunc` と同様に拒否する。
-
-ただし、この構文を確かめるテストは無く、ユーザー向けのマニュアルにも載せていない。案内するのは方法 A (`&ExecUserFunc(Name)`) だけにしている。
+`@Name` / `@Name(arg, ...)` を `&ExecUserFunc(Name[, arg, ...])` と同じ関数呼び出しにする糖衣構文。バインディング層での置換ではなく、アクション文字列の構文解析 (`MayuParser`) に実装されているので、`.mayu` でも使える。マニュアルでは方法 A と並べて案内している。
 
 
 ### `exec_keyseq` — キーシーケンス実行 (deffunc ブロック内)
@@ -783,7 +781,7 @@ end
 
 制約:
 - `on_load_setting` 内では `nys_exec_keyseq` が false を返す
-- `&ExecUserFunc` を含む actions は C API レベルでガードされ false を返す (無限ループ防止)
+- `&ExecUserFunc` / `@FuncName` を含む actions は C API レベルでガードされ false を返す (無限ループ防止)。判定は構文解析した結果で行うので、関数名の大文字小文字や、括弧の中の呼び出しも拒否し、引用符の中の `@` は拒否しない
 
 ---
 

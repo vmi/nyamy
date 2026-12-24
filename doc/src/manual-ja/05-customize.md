@@ -1057,6 +1057,14 @@ key C-F1 = &ExecUserFunc(NotifyTime)
 key C-F2 = &ExecUserFunc(ShowMsg, "hello")
 ```
 
+`@⟨関数名⟩` / `@⟨関数名⟩(⟨引数⟩ …)` と書いても同じ呼び出しになります。次の 2 行は上の 2 行と同じ意味です。
+
+```mayu
+key C-F1 = @NotifyTime
+
+key C-F2 = @ShowMsg("hello")
+```
+
 トリガーとなったキーやフォーカス中のウィンドウの情報も関数側へ引き継がれます。詳しくは[ユーザー定義関数](#dsl_deffunc)を参照してください。
 
 #### `&HelpMessage(⟨title⟩, ⟨message⟩)` {#function_HelpMessage}

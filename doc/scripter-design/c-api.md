@@ -218,7 +218,7 @@ NYS_API bool nys_reset_setting(void);
 NYS_API bool nys_load_mayu(void);
 
 // adhocなキーシーケンスの実行をEngine側に要求する
-// - キーシーケンスでの &ExecUserFunc は使用禁止 (無限ループ防止のため実装内でガード、falseを返す)
+// - キーシーケンスでの &ExecUserFunc (@FuncName も同じ) は使用禁止 (無限ループ防止のため実装内でガード、falseを返す)
 // - on_exec_user_func内で使用する (そのコールバックのトリガーコンテキストで実行される)
 // - on_load_setting内では使用禁止 (falseを返す)
 NYS_API bool nys_exec_keyseq(const char* actions);

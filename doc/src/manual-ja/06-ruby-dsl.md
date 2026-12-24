@@ -375,7 +375,7 @@ log.debug "keymaps=#{dump_all_keymaps}" if log.debug?
 
 ### ユーザー定義関数 (`deffunc`) {#dsl_deffunc}
 
-Ruby のブロックを関数として登録し、キーに割り当てることができます。キー側からは [`&ExecUserFunc`](#function_ExecUserFunc) で呼び出します。
+Ruby のブロックを関数として登録し、キーに割り当てることができます。キー側からは [`&ExecUserFunc`](#function_ExecUserFunc) か、その省略形の `@関数名` で呼び出します。
 
 ```mayu
 deffunc "NotifyTime" do
@@ -389,10 +389,12 @@ end
 keymap "Global" do
   key["C-F1"] = "&ExecUserFunc(NotifyTime)"
   key["C-F2"] = '&ExecUserFunc(ShowMsg, "hello")'
+  key["C-F3"] = "@NotifyTime"               # &ExecUserFunc(NotifyTime) と同じ
+  key["C-F4"] = '@ShowMsg("hello")'          # &ExecUserFunc(ShowMsg, "hello") と同じ
 end
 ```
 
-ブロック内では `exec_keyseq "アクション文字列"` で任意のキーシーケンスや `&FUNCTION` を実行できます (無限ループ防止のため、`&ExecUserFunc` を含む文字列は実行できません)。
+ブロック内では `exec_keyseq "アクション文字列"` で任意のキーシーケンスや `&FUNCTION` を実行できます (無限ループ防止のため、`&ExecUserFunc` や `@関数名` を含む文字列は実行できません)。
 
 ブロックが呼ばれるのは**キーを押したときだけ**です。離したときには呼ばれません。
 

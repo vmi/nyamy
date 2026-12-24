@@ -1572,6 +1572,26 @@ NYS_API bool nys_resolve_config_path(const char*  name,
 // Runtime API
 //=============================================================================
 
+// True if the sequence calls &ExecUserFunc anywhere, nested sub-sequences and
+// key sequence literals passed as arguments included.
+static bool containsExecUserFunc(const AstKeySequence &seq)
+{
+	for (const AstActionPtr &a : seq.actions) {
+		if (const auto *f = dynamic_cast<const AstActionFuncCall *>(a.get())) {
+			if (f->functionName == wstringi(L"ExecUserFunc"))
+				return true;
+			for (const auto &arg : f->arguments)
+				if (arg->kind == AstArgument::Kind::KeySeqLiteral && arg->keySeq &&
+				    containsExecUserFunc(*arg->keySeq))
+					return true;
+		} else if (const auto *s = dynamic_cast<const AstActionSubSeq *>(a.get())) {
+			if (s->sequence && containsExecUserFunc(*s->sequence))
+				return true;
+		}
+	}
+	return false;
+}
+
 NYS_API bool nys_exec_keyseq(const char* actions)
 {
 	if (g_callbackState == CallbackState::LoadSetting)
@@ -1583,20 +1603,19 @@ NYS_API bool nys_exec_keyseq(const char* actions)
 	if (!g_dataWriter)
 		return setError("nys_exec_keyseq: not in an active session");
 
-	// Reject actions containing &ExecUserFunc or @FuncName to prevent infinite recursion.
-	{
-		std::string s(actions);
-		if (s.find("&ExecUserFunc") != std::string::npos ||
-		    s.find('@') != std::string::npos)
-			return setError("nys_exec_keyseq: actions must not contain &ExecUserFunc or @FuncName");
-	}
-
 	// Parse the action string directly (no synthetic wrapper needed).
 	std::wstring wactions = from_UTF8(actions);
 	MayuParser parser;
 	auto seq = parser.parseActions(wactions.c_str(), wactions.size());
 	if (parser.hasErrors())
 		return setError("nys_exec_keyseq: failed to parse actions");
+
+	// Reject a call back into a user function, which would recurse without end.
+	// Checked on the parse tree rather than the text: @FuncName is parsed into
+	// the same call, the function name is case-insensitive, and an '@' inside
+	// a quoted argument is not a call.
+	if (containsExecUserFunc(*seq))
+		return setError("nys_exec_keyseq: actions must not contain &ExecUserFunc or @FuncName");
 
 	// Compile to CmdActions without stream I/O.
 	// A throwaway stream is passed to satisfy the MayuCompiler constructor;
