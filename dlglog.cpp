@@ -407,8 +407,9 @@ private:
 	/** Put what LogView decided into the control, and leave its end in view.
 
 	    Deletions happen before appends so that the control never has to hold
-	    both at once, and the whole tick is at most one delete and one append
-	    however many lines arrived.
+	    both at once, and the whole tick is at most one delete at the front and
+	    one replacement near the end - of what differs between the tail
+	    shown and what the end is now - however many lines arrived.
 
 	    <p>This only runs while the control follows the end with nothing
 	    selected (see LogFollow), so where the reader was and what they had
@@ -431,9 +432,15 @@ private:
 			Edit_SetSel(m_hwndEdit, 0, drop);
 			Edit_ReplaceSel(m_hwndEdit, L"");
 		}
-		if (!i_update.m_append.empty()) {
-			int end = Edit_GetTextLength(m_hwndEdit);
-			Edit_SetSel(m_hwndEdit, end, end);
+		// What changed at the end goes in one replacement of just that: a
+		// count going up is a few characters in its brackets, and replacing
+		// more would repaint, and scroll, lines that did not change.
+		const int replace = static_cast<int>(i_update.m_replaceChars);
+		const int keep = static_cast<int>(i_update.m_keepChars);
+		if (0 < replace || !i_update.m_append.empty()) {
+			const int end = Edit_GetTextLength(m_hwndEdit);
+			const int to = (keep < end) ? end - keep : 0;
+			Edit_SetSel(m_hwndEdit, (replace < to) ? to - replace : 0, to);
 			Edit_ReplaceSel(m_hwndEdit, i_update.m_append.c_str());
 		}
 		SendMessage(m_hwndEdit, EM_LINESCROLL, 0,

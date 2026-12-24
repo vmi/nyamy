@@ -1734,6 +1734,7 @@ void Engine::funcWindowIdentify(FunctionParam *i_param)
 				titleName[0] = L'\0';
 			LogBlock block(m_log, LogLevel::Info);
 			Acquire a(&m_log, LogLevel::Info);
+			m_log.passThrough();	// asked for: never folded
 			m_log << L"WindowInfo" << std::endl;
 			m_log << L"HWND:     " << std::hex
 			<< static_cast<DWORD>(reinterpret_cast<uintptr_t>(i_param->m_hwnd))

@@ -285,6 +285,9 @@ void Engine::describeBindings()
 {
 	LogBlock block(m_log, LogLevel::Info);
 	Acquire a(&m_log, LogLevel::Info);
+	// asked for: shown in full every time, or a second one would only
+	// move a count at the end of the first
+	m_log.passThrough();
 	m_log << L"DescribeBindings" << std::endl;
 
 	Keymap::DescribeParam dp;
@@ -2115,6 +2118,8 @@ void Engine::applySetting(std::shared_ptr<Setting> newSetting) {
 		LogBlock block(m_log, LogLevel::Info);
 		{
 			Acquire a(&m_log, LogLevel::Info);
+			// the mark a reload is checked by: never folded
+			m_log.passThrough();
 			m_log << L"setting activated: " << raw->m_keymaps.size()
 			<< L" keymaps, " << raw->m_keySeqs.size() << L" keyseqs, "
 			<< raw->m_keyboard.countKeys() << L" keys" << std::endl;

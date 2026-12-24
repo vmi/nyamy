@@ -122,6 +122,7 @@
     <ClCompile Include="..\keymap.cpp" />
     <ClCompile Include="..\layoutmanager.cpp" />
     <ClCompile Include="..\log_buffer.cpp" />
+    <ClCompile Include="..\log_fold.cpp" />
     <ClCompile Include="..\log_view.cpp" />
     <ClCompile Include="..\nyamy_paths.cpp" />
     <ClCompile Include="..\scripter_types.cpp" />

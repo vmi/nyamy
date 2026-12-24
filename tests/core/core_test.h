@@ -38,6 +38,7 @@ int coreTestCount();
 // one per test file
 void runLogBufferTests();
 void runLogViewTests();
+void runLogFoldTests();
 
 
 #endif // !_CORE_TEST_H

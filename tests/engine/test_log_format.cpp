@@ -8,6 +8,7 @@
 
 #include "engine_test.h"
 #include "function.h"
+#include "log_buffer.h"
 
 #include <memory>
 #include <sstream>
@@ -956,6 +957,202 @@ void bindingsHaveNoStraySpaces()
 				 "a key sequence is separated by single spaces");
 }
 
+
+/// what was written since the last call, with the units it was marked into
+class Taken
+{
+public:
+	std::wstring m_text;
+	std::vector<LogUnit> m_units;
+
+	///
+	explicit Taken(womsgstream *io_log) {
+		io_log->takeString(&m_text, &m_units);
+	}
+
+	/// the text of unit i_index
+	std::wstring unit(size_t i_index) const {
+		const size_t begin = (i_index == 0) ? 0 : m_units[i_index - 1].m_end;
+		return m_text.substr(begin, m_units[i_index].m_end - begin);
+	}
+
+	/// whether unit i_index passes through
+	bool passes(size_t i_index) const {
+		return (m_units[i_index].m_flags & LogUnit_passThrough) != 0;
+	}
+
+	/// the units cover the text, each ending at the end of a line
+	bool tiles() const {
+		size_t begin = 0;
+		for (const LogUnit &u : m_units) {
+			if (u.m_end < begin || m_text.size() < u.m_end)
+				return false;
+			if (begin < u.m_end && m_text[u.m_end - 1] != L'\n')
+				return false;
+			begin = u.m_end;
+		}
+		return begin == m_text.size();
+	}
+};
+
+
+///
+void eachLineOutsideABlockIsAUnit()
+{
+	Log l;
+	write(&l.m_log, LogLevel::Info, L"one");
+	{
+		Acquire a(&l.m_log, LogLevel::Info);
+		l.m_log << L"two" << std::endl << L"three" << std::endl;
+	}
+	Taken t(&l.m_log);
+	ENGINE_CHECK(t.m_units.size() == 3, "a unit for each line");
+	ENGINE_CHECK(t.tiles(), "they cover the text line by line");
+	if (t.m_units.size() == 3)
+		ENGINE_CHECK(t.unit(1).compare(kPrefix, 4, L"two\n") == 0 &&
+					 !t.passes(0) && !t.passes(1) && !t.passes(2),
+					 "however many lines one acquire() writes");
+}
+
+
+///
+void aBlockIsOneUnit()
+{
+	Log l;
+	l.m_log.beginBlock(LogLevel::Info);
+	write(&l.m_log, LogLevel::Info, L"head");
+	write(&l.m_log, LogLevel::Info, L"one");
+	write(&l.m_log, LogLevel::Info, L"two");
+	l.m_log.endBlock();
+	write(&l.m_log, LogLevel::Info, L"after");
+	Taken t(&l.m_log);
+	ENGINE_CHECK(t.m_units.size() == 2, "the block and the line after it");
+	ENGINE_CHECK(t.tiles(), "the block's unit ends after its brace");
+	if (t.m_units.size() == 2)
+		ENGINE_CHECK(t.unit(0).find(L"head {") != std::wstring::npos &&
+					 t.unit(0).find(L"|I| }\n") != std::wstring::npos,
+					 "header to brace in one");
+}
+
+
+///
+void aDateLineIsKeptAsItIs()
+{
+	womsgstream log(WM_APP);
+	write(&log, LogLevel::Info, L"hello");
+	Taken t(&log);
+	ENGINE_CHECK(t.m_units.size() == 2 && t.tiles(),
+				 "the date line is a unit of its own");
+	if (t.m_units.size() == 2)
+		ENGINE_CHECK(t.passes(0) && !t.passes(1),
+					 "it passes through, and the line after it does not");
+}
+
+
+///
+void passThroughMarksWhatFollowsItInItsAcquire()
+{
+	Log l;
+	{
+		Acquire a(&l.m_log, LogLevel::Info);
+		l.m_log << L"before" << std::endl;
+		l.m_log.passThrough();
+		l.m_log << L"one" << std::endl << L"two" << std::endl;
+	}
+	write(&l.m_log, LogLevel::Info, L"after");
+	Taken t(&l.m_log);
+	ENGINE_CHECK(t.m_units.size() == 4 && t.tiles(), "four lines, four units");
+	if (t.m_units.size() == 4)
+		ENGINE_CHECK(!t.passes(0) && t.passes(1) && t.passes(2) &&
+					 !t.passes(3),
+					 "marked from the call to the release, and no further");
+}
+
+
+///
+void passThroughInABlockMarksTheBlock()
+{
+	Log l;
+	{
+		LogBlock block(l.m_log, LogLevel::Info);
+		write(&l.m_log, LogLevel::Info, L"head");
+		{
+			Acquire a(&l.m_log, LogLevel::Info);
+			l.m_log.passThrough();
+			l.m_log << L"asked for" << std::endl;
+		}
+		write(&l.m_log, LogLevel::Info, L"more");
+	}
+	{
+		LogBlock block(l.m_log, LogLevel::Info);
+		write(&l.m_log, LogLevel::Info, L"head");
+		write(&l.m_log, LogLevel::Info, L"body");
+	}
+	Taken t(&l.m_log);
+	ENGINE_CHECK(t.m_units.size() == 2 && t.tiles(), "two blocks, two units");
+	if (t.m_units.size() == 2)
+		ENGINE_CHECK(t.passes(0) && !t.passes(1),
+					 "the whole of the marked block, and not the next one");
+}
+
+
+///
+void aThresholdChangeEndsARepeat()
+{
+	Log l;
+	write(&l.m_log, LogLevel::Info, L"one");
+	l.m_log.setThreshold(LogLevel::Info);
+	l.m_log.setThreshold(LogLevel::Info);
+	write(&l.m_log, LogLevel::Info, L"two");
+	Taken t(&l.m_log);
+	ENGINE_CHECK(t.m_units.size() == 3 && t.tiles(),
+				 "a line, the change, and a line");
+	if (t.m_units.size() == 3) {
+		ENGINE_CHECK((t.m_units[1].m_flags & LogUnit_break) != 0 &&
+					 t.m_units[1].m_end == t.m_units[0].m_end,
+					 "the change is a unit with no text, between the two");
+		ENGINE_CHECK((t.m_units[2].m_flags & LogUnit_break) == 0,
+					 "and setting the same threshold again adds nothing");
+	}
+}
+
+
+///
+void whatIsAskedForPassesThrough()
+{
+	Rig r(LogLevel::Info);
+	EngineTestAccess::applySetting(&r.m_engine, makeGlobalSetting());
+	Taken activated(&r.m_log);
+	ENGINE_CHECK(activated.m_units.size() == 1 && activated.passes(0),
+				 "the activation, which a reload is checked by");
+
+	EngineTestAccess::describeBindings(&r.m_engine);
+	Taken bindings(&r.m_log);
+	ENGINE_CHECK(bindings.m_units.size() == 1 && bindings.passes(0),
+				 "the bindings, which the user asked to see");
+}
+
+
+///
+void unitsFoldInTheBuffer()
+{
+	Log l;
+	LogBuffer b(4096);
+	for (int i = 0; i < 3; ++ i) {
+		l.m_log.beginBlock(LogLevel::Info);
+		write(&l.m_log, LogLevel::Info, L"head");
+		write(&l.m_log, LogLevel::Info, L"body");
+		l.m_log.endBlock();
+		Taken t(&l.m_log);
+		b.add(t.m_text, t.m_units);
+	}
+	const std::wstring &tail = b.tail();
+	ENGINE_CHECK(b.size() == 0, "nothing is kept while the repeat runs");
+	ENGINE_CHECK(tail.find(L"head {") == tail.rfind(L"head {"), "the block once");
+	ENGINE_CHECK(tail.find(L"|I| } (x3 ") != std::wstring::npos,
+				 "with its count after the brace");
+}
+
 } // namespace
 
 
@@ -994,4 +1191,12 @@ void runLogFormatTests()
 	aNoteHasOneSpaceAfterItsMark();
 	aFunctionsTextEndsWithItsLastCharacter();
 	bindingsHaveNoStraySpaces();
+	eachLineOutsideABlockIsAUnit();
+	aBlockIsOneUnit();
+	aDateLineIsKeptAsItIs();
+	passThroughMarksWhatFollowsItInItsAcquire();
+	passThroughInABlockMarksTheBlock();
+	aThresholdChangeEndsARepeat();
+	whatIsAskedForPassesThrough();
+	unitsFoldInTheBuffer();
 }

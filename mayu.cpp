@@ -76,6 +76,8 @@ class Mayu
 	/** Buffer the pending log text is taken into, reused so that the one
 	    handed back to the stream keeps its capacity.  UI thread only. */
 	std::wstring m_logDrainBuf;
+	/// where each unit of m_logDrainBuf ends; reused the same way
+	std::vector<LogUnit> m_logDrainUnits;
 	LogBuffer m_logBuffer;			/// the text the log holds
 #ifdef LOG_TO_FILE
 	std::wofstream m_logFile;
@@ -236,6 +238,10 @@ private:
 								   ? LogLevel::Info : LogLevel::Debug;
 			LogBlock block(m_log, level);
 			Acquire a(&m_log, level);
+			// what the user asked to see is shown in full every time; a
+			// routine notification may be folded like anything else
+			if (n->m_type == Notify::Type_name)
+				m_log.passThrough();
 			m_log << ((n->m_type == Notify::Type_name)
 					  ? L"WindowInfo" : L"FocusNotify") << std::endl;
 			m_log << L"HWND:     " << std::hex
@@ -457,6 +463,8 @@ private:
 				// the pending text.  Info is the level it had in practice:
 				// release() leaves m_msgLevel there.
 				Acquire a(&This->m_log, LogLevel::Info);
+				// kept as it is: when each change came is the point of it
+				This->m_log.passThrough();
 				This->m_log << L"WM_WTSESSION_CHANGE("
 				<< i_wParam << ", " << i_lParam << "): "
 				<< m << std::endl;
@@ -488,15 +496,15 @@ private:
 				// safe to reuse it across calls because nothing below pumps
 				// messages: the edit control is on this thread, so its
 				// notifications are direct calls and cannot re-enter here.
-				log->takeString(&This->m_logDrainBuf);
+				log->takeString(&This->m_logDrainBuf, &This->m_logDrainUnits);
 				const std::wstring &str = This->m_logDrainBuf;
 #ifdef LOG_TO_FILE
 				This->m_logFile << str << std::flush;
 #endif // LOG_TO_FILE
-				// Keep the text.  The log dialog shows it on a timer of its
-				// own, and only while it is on screen, so nothing here
-				// touches a window.
-				This->m_logBuffer.add(str);
+				// Keep the text, folding repeats as it goes in.  The log dialog
+				// shows it on a timer of its own, and only while it is on
+				// screen, so nothing here touches a window.
+				This->m_logBuffer.add(str, This->m_logDrainUnits);
 				return 0;
 			}
 
@@ -627,11 +635,14 @@ private:
 						ret = GetKeyboardState(keys);
 						if (ret == 0) {
 							Acquire a(&This->m_log, LogLevel::Error);
+							This->m_log.passThrough();
 							This->m_log << L"Check Keystate Failed("
 							<< GetLastError() << L")" << std::endl;
 						} else {
 							LogBlock block(This->m_log, LogLevel::Info);
 							Acquire a(&This->m_log, LogLevel::Info);
+							// asked for, so shown in full every time rather than folded
+							This->m_log.passThrough();
 							This->m_log << L"Check Keystate" << std::endl;
 							for (int i = 0; i < 0xff; i++) {
 								USHORT asyncKey;
@@ -863,7 +874,7 @@ private:
 		}
 
 		if (!m_scripter) {
-			m_scripter = std::make_unique<ScripterManager>(&m_log, &m_log, m_hwndTaskTray);
+			m_scripter = std::make_unique<ScripterManager>(&m_log, m_hwndTaskTray);
 			m_scripter->setExecKeySeqCallback([this](AdHocKeySeq item) {
 				m_engine.scheduleAdHocKeySeq(std::move(item));
 			});
@@ -957,6 +968,8 @@ private:
 		CHECK_TRUE( GetModuleFileName(g_hInst, modulebuf,
 									  NUMBER_OF(modulebuf)) );
 		Acquire a(&m_log, LogLevel::Info);
+		// the start of the log, or of what follows a clear: never folded
+		m_log.passThrough();
 		m_log << loadString(IDS_mayu) << L" " WIDEN(VERSION);
 #ifndef NDEBUG
 		m_log << L" (DEBUG)";
@@ -1419,6 +1432,8 @@ public:
 		if (std::wstring warning = warnUnexpectedDpiAwareness();
 				!warning.empty()) {
 			Acquire a(&m_log, LogLevel::Warn);
+			// part of the start of the log, like the banner
+			m_log.passThrough();
 			m_log << warning << std::endl;
 		}
 		load();
