@@ -927,7 +927,7 @@ NYS_API bool nys_add_default_symbol(const char* name)
 // macro: the two stop tracking each other at 1.0.0.
 NYS_API uint32_t nys_version(void)
 {
-	return (0u << 16) | (9u << 8) | 0u;
+	return (0u << 16) | (9u << 8) | 2u;
 }
 
 
