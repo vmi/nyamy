@@ -205,19 +205,19 @@ end
 
 ```mayu
 keymap "Global" do
-  # mod control += 英数
-  mod[:control] += "英数"
-  mod[:control] += ["英数", "E0英数"]   # 複数まとめて
+  # mod control += Applications
+  mod[:control] += "Applications"
+  mod[:control] += ["Applications", "RWindows"]   # 複数まとめて
 
-  # mod control -= CapsLock
-  mod[:control] -= "CapsLock"
+  # mod control -= RControl
+  mod[:control] -= "RControl"
 
   # mod shift = LShift RShift (再設定)
   mod[:shift] = ["LShift", "RShift"]
 
   # 真のモディファイヤ (!) や One Shot (!!, !!!) はキー名の前に付ける
   mod[:shift]   += "!!Space"      # SandS
-  mod[:control] += "!!!CapsLock"
+  mod[:control] += "!!!Applications"
 end
 ```
 
@@ -266,15 +266,24 @@ ScancodeMap.to["LeftControl"]   # この変換先を持つ変換元の配列。�
 
 順引き・逆引きとも `[]` で書きます。`ScancodeMap.to` 単体は逆引き用のオブジェクトを返すだけなので、`if ScancodeMap.to` のように真偽判定に使わないでください (常に真になります)。
 
-使用例: レジストリ側で [[CapsLock]] が入れ替え済みなら NYamy 側の入れ替えをスキップする。
+使用例: レジストリ側で [[Esc]] が入れ替え済みなら、NYamy 側の入れ替えをスキップする。
 
 ```mayu
-if ScancodeMap["CapsLock"].nil? && ScancodeMap.to["CapsLock"].empty?
-  defsubst "*CapsLock", to: "*LControl"
+if ScancodeMap["Esc"].nil? && ScancodeMap.to["Esc"].empty?
+  key["*Esc"] = "*半角/全角"
 end
 ```
 
 変換元・変換先のどちらか一方にでも現れていれば「レジストリ側で処理済み」と見なすため、上の例のように 2 つの条件を `&&` で並べます。
+
+使用例: レジストリ側で [[CapsLock]] を `E0-0x3a` に逃がしてあるときだけ、それを [[Control]] として使う (104 キーボードの場合)。[[CapsLock]] は離したことが NYamy に届かないキー ([`nls-keys`](#def_option_nls_keys) を参照) なので、そのままではモディファイヤにできません。
+
+```mayu
+if ScancodeMap["CapsLock"] == sc("E0-0x3a")
+  mod[:control] += "E0CapsLock"
+  key["*E0CapsLock"] = "*LControl"
+end
+```
 
 #### 自動定義シンボル `SCM-REMAP-ESC` / `SCM-REMAP-LCTRL` {#dsl_scm_symbols}
 
@@ -292,6 +301,19 @@ end
 ```
 
 `.mayu` からは `if ( ! SCM-REMAP-ESC )` と書きます。
+
+### NLS キーの判定 (`nls_key?`) {#dsl_nls_key}
+
+`nls_key?(⟨キー⟩)` は、そのキーが [`nls-keys` オプション](#def_option_nls_keys) に指定されていれば真を返します。引数は `sc()` と同じく、キー名・スキャンコード文字列・整数のどれでも書けます。
+
+```mayu
+if !nls_key?("英数")       # 英数が NLS キーとして扱われていない時だけ
+  mod[:control] += "英数"
+  key["*英数"]   = "*LControl"
+end
+```
+
+判定に使うのは、それより前に書いた最後の `defoption "nls-keys", ...` の内容です。`nls-keys` を指定する行より後で使ってください。
 
 ### 環境変数の参照 (`ENV`) {#dsl_env}
 
@@ -362,7 +384,7 @@ log.debug "keymaps=#{dump_all_keymaps}" if log.debug?
 
 ### ユーザー定義関数 (`deffunc`) {#dsl_deffunc}
 
-Ruby のブロックを関数として登録し、キーに割り当てることができます。キー側からは [`&ExecUserFunc`](#function_ExecUserFunc) で呼び出します。
+Ruby のブロックを関数として登録し、キーに割り当てることができます。キー側からは [`&ExecUserFunc`](#function_ExecUserFunc) か、その省略形の `@関数名` で呼び出します。
 
 ```mayu
 deffunc "NotifyTime" do
@@ -376,10 +398,12 @@ end
 keymap "Global" do
   key["C-F1"] = "&ExecUserFunc(NotifyTime)"
   key["C-F2"] = '&ExecUserFunc(ShowMsg, "hello")'
+  key["C-F3"] = "@NotifyTime"               # &ExecUserFunc(NotifyTime) と同じ
+  key["C-F4"] = '@ShowMsg("hello")'          # &ExecUserFunc(ShowMsg, "hello") と同じ
 end
 ```
 
-ブロック内では `exec_keyseq "アクション文字列"` で任意のキーシーケンスや `&FUNCTION` を実行できます (無限ループ防止のため、`&ExecUserFunc` を含む文字列は実行できません)。
+ブロック内では `exec_keyseq "アクション文字列"` で任意のキーシーケンスや `&FUNCTION` を実行できます (無限ループ防止のため、`&ExecUserFunc` や `@関数名` を含む文字列は実行できません)。
 
 ブロックが呼ばれるのは**キーを押したときだけ**です。離したときには呼ばれません。
 

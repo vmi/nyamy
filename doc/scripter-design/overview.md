@@ -19,9 +19,9 @@ nyamy-scripter はかつて、.mayu ファイルをコンパイルして CmdStre
    `on_load_setting` が true を返したときのみ nyamy へ一括送出する。
 4. **ユーザー定義関数** ✅: `nys_reg_user_func` で関数を登録し、nyamy からの CtrlStream
    `ExecUserFunc` コマンドでランタイムに呼び出す。mruby 側は `deffunc` で登録。
-5. **プロセス再起動方式** 🔲: 設定再読み込み時は scripter プロセスを再起動する
-   (CtrlId::Start を廃止、シンボルは argv で渡す)
-6. **nyamy.ini による起動コマンド設定** 🔲: フルコマンドライン + `${ENV_VAR}` 展開で
+5. **プロセス再起動方式** ✅: 設定再読み込み時は scripter プロセスを再起動する
+   (シンボルは引き続き CtrlId::Start で渡す。`-D` はそれに上乗せするもの)
+6. **nyamy.ini による起動コマンド設定** ✅: フルコマンドライン + `${ENV_VAR}` 展開で
    任意の scripter 実装を指定可能にする
 
 ## 現在の構成 (実装済み)
@@ -51,7 +51,7 @@ scripter/
   mruby_binding.cpp/h       ← mruby DSL (NYamy::DSL 等)
   mruby_main.cpp            ← EXE エントリポイント (NYsCallbacks + MRubyContext を設定し nys_start(&callbacks, &ctx) を呼ぶ)
 
-pipe_streambuf.h              ← PipeWriteStreambuf/PipeReadStreambuf/PipeReadWStreambuf
+pipe_streambuf.h              ← PipeWriteStreambuf/PipeReadStreambuf
 
 proj/
   nyamy-scripter-dll.vcxproj ← nyamy-scripter.dll (C API + .mayu コンパイラ, DynamicLibrary)
@@ -60,13 +60,14 @@ proj/
 
 プロセスフロー (現状):
 ```
-nyamy → CreateProcess("nyamy-scripter.exe path.rb",
+nyamy → CreateProcess("nyamy-scripter.exe dot.mayu.rb",
                       stdin=NUL, stdout=stderr=msgPipe,
                       env: NYS_CTRL=N, NYS_CMD=M)
 
-nyamy → ctrl パイプ: Start(syms) → scripter → .rb 実行 → cmd パイプ: CmdStream → nyamy
+nyamy → ctrl パイプ: Start(syms) → scripter → dot.mayu.rb 実行 → cmd パイプ: CmdStream → nyamy
 nyamy → ctrl パイプ: ExecUserFunc → scripter → mruby proc 呼び出し → ExecKeySeq → nyamy
-nyamy → ctrl パイプ: Quit         → scripter → 終了
+nyamy → ctrl パイプ: SetLogLevel  → scripter → ログ閾値の更新
+nyamy → ctrl パイプ: Quit         → scripter → 終了 (再読み込みは終了 + 再起動)
 
 nyamy ← msg パイプ: ログテキスト (scripter の stdout+stderr をマージ)
 ```
@@ -75,7 +76,7 @@ nyamy ← msg パイプ: ログテキスト (scripter の stdout+stderr をマ�
 
 | ケース | 起動コマンド (nyamy.ini) | 動作 |
 |--------|------------------------|------|
-| mruby (.rb) ✅ | `nyamy-scripter.exe path.rb` | EXE が mruby ランタイムで .rb を実行 |
+| mruby (.rb) ✅ | `nyamy-scripter.exe dot.mayu.rb` (既定) | EXE が mruby ランタイムで .rb を実行 |
 | 標準 (.mayu) ✅ | `nyamy-scripter.exe path.rb` (load_mayu 呼び出し) | .rb から `load_mayu` で .mayu をコンパイル |
 | Python FFI 🔲 | `python myscripter.py` | Python スクリプトが ctypes で C API を呼ぶ |
 | Ruby FFI 🔲 | `ruby myscripter.rb` | Ruby スクリプトが ffi gem で C API を呼ぶ |
@@ -91,7 +92,7 @@ nyamy ← msg パイプ: ログテキスト (scripter の stdout+stderr をマ�
 | `scripter/nys_types.h` | 新規 | 内部型 (`NYsFuncArg` / `NYsFuncArgs` / `NYsStrs`) |
 | `scripter/mruby_binding.cpp/h` | 新規 | mruby DSL (`NYamy::DSL` 等) |
 | `scripter/mruby_main.cpp` | 新規 | EXE エントリポイント (`NYsCallbacks` + `MRubyContext` を設定して `nys_start(&callbacks, &ctx)` を呼ぶ) |
-| `pipe_streambuf.h` | 新規 | PipeWriteStreambuf / PipeReadStreambuf / PipeReadWStreambuf |
+| `pipe_streambuf.h` | 新規 | PipeWriteStreambuf / PipeReadStreambuf |
 | `proj/nyamy-scripter-dll.vcxproj` | 新規 | DLL: C API + .mayu コンパイラ (DynamicLibrary) |
 | `proj/nyamy-scripter.vcxproj` | 変更 | EXE: mruby 内蔵ビルド (DLL を ProjectReference) |
 
@@ -106,18 +107,13 @@ nyamy ← msg パイプ: ログテキスト (scripter の stdout+stderr をマ�
 | `scripter/nys_types.h` | 新規 | 内部型 (`NYsFuncArg` / `NYsFuncArgs` / `NYsStrs`) |
 | `scripter/mruby_binding.cpp/h` | 新規 | mruby DSL (`NYamy::DSL` 等) |
 | `scripter/mruby_main.cpp` | 新規 | EXE エントリポイント (`NYsCallbacks` + `MRubyContext` を設定して `nys_start(&callbacks, &ctx)` を呼ぶ) |
-| `pipe_streambuf.h` | 新規 | PipeWriteStreambuf / PipeReadStreambuf / PipeReadWStreambuf |
+| `pipe_streambuf.h` | 新規 | PipeWriteStreambuf / PipeReadStreambuf |
 | `scripter_manager.cpp` | 変更 | 非 stdio パイプ方式、msgPipe (stdout+stderr マージ)、`NYS_CTRL`/`NYS_CMD` 環境変数渡し |
 | `scripter_manager.h` | 変更 | `m_hStderrRead` → `m_hMsgRead`、`stderrThread` → `msgThread` |
+| `scripter_manager.cpp/h` | 変更 | reload = 再起動 (プロセス再起動方式)、`nyamy.ini` の `cmdLine` による起動コマンドの指定 |
+| `nyamy-ja.ini` / `nyamy-en.ini` | 新規 | `[nyamy]` セクションの `cmdLine` などの雛形 |
 | `proj/nyamy-scripter-dll.vcxproj` | 新規 | C API + .mayu コンパイラ DLL ビルド |
 | `proj/nyamy-scripter.vcxproj` | 変更 | mruby 内蔵 EXE ビルド (DLL を ProjectReference) |
-
-### 未実装 (設計済み)
-
-| ファイル | 変更種別 | 主な内容 |
-|---------|---------|---------|
-| `scripter_manager.cpp/h` | 変更 | reload = 再起動 (プロセス再起動方式) |
-| `nyamy.ini` (3 箇所) | 変更 | [nyamy-scripter] セクション追加 |
 
 ## 関連ドキュメント
 

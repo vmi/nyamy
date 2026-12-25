@@ -353,22 +353,22 @@ mod ⟨モディファイヤキー名⟩ -= ⟨キー名⟩ …
 最初の 3 つは、*キー名*で指定したキーをモディファイヤキーにしたり (`=`) 追加したり (`+=`) 削除したり (`-=`) します。各キーマップ毎に割り当てます。明示的に割り当てない場合は、親キーマップから引き継がれます。例えば、
 
 ```mayu
-mod shift += 無変換
+mod shift += 変換
 ```
 
-は、[[無変換]] キーを shift モディファイヤキーにします。従って、
+は、[[変換]] キーを shift モディファイヤキーにします。従って、
 
 ```mayu
 key S-A = X
 ```
 
-という記述があった場合に、[[無変換]] + [[A]] を押すと [[X]] を入力したことになります。正確には、[[無変換押す]] [[X押す]] [[X離す]] [[無変換離す]] というキーが Windows へ入力されます。これでは都合が悪いということは多いと思われるので、
+という記述があった場合に、[[変換]] + [[A]] を押すと [[X]] を入力したことになります。正確には、[[変換押す]] [[X押す]] [[X離す]] [[変換離す]] というキーが Windows へ入力されます。これでは都合が悪いということは多いと思われるので、
 
 ```mayu
-key *無変換 = *LShift
+key *変換 = *LShift
 ```
 
-として [[無変換]] キーを押すと [[LShift]] が入力されるように割り当てます。そうすれば、Windows へは [[LShift押す]] [[LShift離す]] [[X押す]] [[X離す]] というキーが入力されます。
+として [[変換]] キーを押すと [[LShift]] が入力されるように割り当てます。そうすれば、Windows へは [[LShift押す]] [[LShift離す]] [[X押す]] [[X離す]] というキーが入力されます。
 
 *モディファイヤキー名*には、`shift`, `alt` (`meta`, `menu`), `control` (`ctrl`), `windows` (`win`), `mod0`〜`mod9` が記述できます。括弧の中の名前も使用できます。
 
@@ -387,14 +387,14 @@ key M0-Left = Left Up
 モディファイヤにしたいキーの前に "`!`" を付けると、*真のモディファイヤ*になります。例えば、
 
 ```mayu
-mod shift += !無変換
+mod shift += !変換
 
-key 無変換 = Y
+key 変換 = Y
 
 key S-A = X
 ```
 
-と記述した場合、[[無変換]] + [[A]] を押すと [[X押す]] [[X離す]] というキーが Windows へ入力されます。Windows からは、[[無変換]] キーが押されたということは分かりませんし、[[Y]] も Windows へ入力されることはありません。つまり、真のモディファイヤに定義されているキーや `⟨FUNCTION⟩` などは実行されません。
+と記述した場合、[[変換]] + [[A]] を押すと [[X押す]] [[X離す]] というキーが Windows へ入力されます。Windows からは、[[変換]] キーが押されたということは分かりませんし、[[Y]] も Windows へ入力されることはありません。つまり、真のモディファイヤに定義されているキーや `⟨FUNCTION⟩` などは実行されません。
 
 以下のような行を記述すると、
 
@@ -641,6 +641,45 @@ def option delay-of !!! = ⟨DELAY⟩
 
 デフォルトでは `⟨DELAY⟩` は 0 です。
 
+#### オプション (`mouse-event`) {#def_option_mouse_event}
+
+マウスのボタンとホイールを、キーと同じように割り当てられるようにします。
+
+```mayu
+def option mouse-event = true
+```
+
+デフォルトは無効です。有効にすると、マウスのイベントは `E1-` の付いた疑似的なスキャンコードを持つキーとして扱われます。付属の `109.mayu.rb` / `104.mayu.rb` には次のキー名が定義されています。
+
+| キー名 | スキャンコード | イベント |
+|---|---|---|
+| `Drag` | `E1-0x00` | ドラッグ ([`drag-threshold`](#def_option_drag_threshold) を参照) |
+| `LButton` | `E1-0x01` | 左ボタン |
+| `RButton` | `E1-0x02` | 右ボタン |
+| `MButton` | `E1-0x03` | 中ボタン |
+| `WheelForward` | `E1-0x04` | ホイールを奥へ回す |
+| `WheelBackward` | `E1-0x05` | ホイールを手前に回す |
+| `XButton1` | `E1-0x06` | X ボタン 1 |
+| `XButton2` | `E1-0x07` | X ボタン 2 |
+| `TiltRight` | `E1-0x08` | 横スクロール (チルト) 右 |
+| `TiltLeft` | `E1-0x09` | 横スクロール (チルト) 左 |
+
+`WheelForward` / `WheelBackward` / `TiltRight` / `TiltLeft` には離すという操作が無いので、押下と解放が続けて発生します。そのため、これらをモディファイヤにすることはできません。
+
+管理者権限のウィンドウがアクティブな間は、マウスの割り当ては効きません ([管理者権限について](#install_admin))。
+
+#### オプション (`drag-threshold`) {#def_option_drag_threshold}
+
+[`mouse-event`](#def_option_mouse_event) の `Drag` が発生するまでの、マウスの移動距離を指定します。
+
+```mayu
+def option drag-threshold = ⟨距離⟩
+```
+
+いずれかのボタンを押したまま、押した位置から `⟨距離⟩` より遠くへマウスを動かすと `Drag` が押され、ドラッグを始めたボタンを離すと `Drag` が離されます。`⟨距離⟩` は 96 dpi を基準にしたピクセル数で、モニタの拡大率に合わせて換算されます。
+
+デフォルトは 0 で、0 のときは `Drag` は発生しません。
+
 #### オプション (`nls-keys`) {#def_option_nls_keys}
 
 キーを離したイベントが NYamy に届かないキーのスキャンコードを指定します。
@@ -688,7 +727,7 @@ NYamy は以下の 3 つのフォルダを使い分けます。それぞれ環�
 | `NYAMY_CONFIG` | `%LOCALAPPDATA%\NYamy\Config` | 自分用の設定ファイル、`nyamy.ini` |
 | `NYAMY_HOME` | `%LOCALAPPDATA%\NYamy` | 自分用のデータ。`Lib` サブフォルダは `.rb` ライブラリ置き場 |
 
-設定ファイルは `NYAMY_CONFIG`、`NYAMY_ROOT` の順に検索されます。<strong>カレントディレクトリは検索されません。</strong>自分用の設定ファイルは `%LOCALAPPDATA%\NYamy\Config` に置いてください。タスクトレイメニューの<span class="menu-item">(ホームディレクトリから)</span>は、このフォルダから `.mayu.rb` を読み込みます。
+設定ファイルは `NYAMY_CONFIG`、`NYAMY_ROOT` の順に検索されます。<strong>カレントディレクトリは検索されません。</strong>自分用の設定ファイルは `%LOCALAPPDATA%\NYamy\Config` に置いてください。NYamy が読み込む設定ファイルは `dot.mayu.rb` ([`cmdLine`](#cmdline) で変更できます) なので、このフォルダに `dot.mayu.rb` を置けば、インストール先の `dot.mayu.rb` の代わりにそれが読み込まれます。
 
 なお、`.mayu.rb` の `load` / `require` の検索順はこれとは少し異なります。詳しくは [`load` / `require`](#dsl_load) を参照してください。
 
@@ -697,8 +736,10 @@ NYamy は以下の 3 つのフォルダを使い分けます。それぞれ環�
 設定ファイルを読み込むのは、NYamy 本体が起動する `nyamy-scripter.exe` という別プロセスです。その起動コマンドラインは `nyamy.ini` の `cmdLine` で変更できます。
 
 ```ini
-cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe .mayu.rb"
+cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe dot.mayu.rb"
 ```
+
+以前のバージョンで作られた `nyamy.ini` では、この行の末尾が `.mayu.rb` になっています。設定フォルダに `.mayu.rb` が無いと「script not found」で設定が読み込まれないので、`dot.mayu.rb` に書き換えてください。
 
 実行ファイルから引数まで、コマンドライン**全体**を書きます。`${変数名}` の形で任意の環境変数を展開できます。未定義の変数は空文字列に展開され、ログに警告が出ます。`%変数名%` の形式は使えません。
 
@@ -713,7 +754,7 @@ cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe .mayu.rb"
 | `--version` | バージョンを表示する |
 
 ```ini
-cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe -I ${HOME}\nyamy-lib -D MYFLAG .mayu.rb"
+cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe -I ${HOME}\nyamy-lib -D MYFLAG dot.mayu.rb"
 ```
 
 `-I` に相対パスを指定するとエラーになります。カレントディレクトリを基準にしてしまうと、NYamy がどこから起動されたかで設定の内容が変わってしまうためです。`${NYAMY_HOME}` などを使って絶対パスで指定してください。
@@ -1014,6 +1055,14 @@ EDIT コントロールの場合
 key C-F1 = &ExecUserFunc(NotifyTime)
 
 key C-F2 = &ExecUserFunc(ShowMsg, "hello")
+```
+
+`@⟨関数名⟩` / `@⟨関数名⟩(⟨引数⟩ …)` と書いても同じ呼び出しになります。次の 2 行は上の 2 行と同じ意味です。
+
+```mayu
+key C-F1 = @NotifyTime
+
+key C-F2 = @ShowMsg("hello")
 ```
 
 トリガーとなったキーやフォーカス中のウィンドウの情報も関数側へ引き継がれます。詳しくは[ユーザー定義関数](#dsl_deffunc)を参照してください。
