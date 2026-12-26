@@ -9,6 +9,8 @@
 #include "windowstool.h"
 #include "msgstream.h"
 #include "layoutmanager.h"
+#include "log_buffer.h"
+#include "log_view.h"
 #include "dlglog.h"
 #include <windowsx.h>
 
@@ -29,6 +31,25 @@ class DlgLog : public LayoutManager
 	HFONT m_hfont;				///
 	womsgstream *m_log;				///
 
+	/** The lines being shown.  The edit control is a view onto this: it is
+	    brought into step on a timer rather than for every message, so that
+	    appending - and above all deleting from the front, which re-wraps
+	    everything after it - happens once per tick however many lines
+	    arrived.  Owned by the tasktray window, which is what fills it. */
+	LogBuffer *m_logBuffer;
+
+	/// works out what the control has to be told; see log_view.h
+	LogView m_view;
+
+	/// whether the control is kept at the end of the log; see log_view.h
+	LogFollow m_follow;
+
+	/// the caption the resource gives, and the one shown while held still
+	std::wstring m_caption;
+	std::wstring m_captionPaused;
+	/// is the caption saying that the control is held still ?
+	bool m_isPausedShown;
+
 	/** Style of the log edit control with the horizontal-scroll bits masked
 	    off.  Word wrap is switched by recreating the control with or without
 	    them: an edit control ignores a later change to ES_AUTOHSCROLL.
@@ -44,8 +65,15 @@ class DlgLog : public LayoutManager
 
 	/** Where the log was being read when a DPI change started; see
 	    onDpiChangeBegin().  m_dpiAnchor is a character index, or -1 for none. */
-	bool m_dpiWasAtBottom;
+	bool m_dpiWasFollowing;
 	int m_dpiAnchor;
+
+	enum {
+		ID_RefreshTimer = 1,			///< brings the control into step
+		/** Long enough that a burst of log lines becomes one update, short
+		    enough that the log still reads as live. */
+		kRefreshIntervalMillisec = 100,
+	};
 
 public:
 	///
@@ -56,11 +84,13 @@ public:
 			m_hfontOriginal(GetWindowFont(m_hwnd)),
 			m_hfont(NULL),
 			m_log(NULL),
+			m_logBuffer(NULL),
+			m_isPausedShown(false),
 			m_editStyle(0),
 			m_editExStyle(0),
 			m_isWordWrap(true),
 			m_restoreMaximized(false),
-			m_dpiWasAtBottom(false),
+			m_dpiWasFollowing(false),
 			m_dpiAnchor(-1) {
 	}
 
@@ -68,6 +98,7 @@ public:
 	BOOL wmInitDialog(HWND /* i_focus */, LPARAM i_lParam) {
 		DlgLogData *dld = reinterpret_cast<DlgLogData *>(i_lParam);
 		m_log = dld->m_log;
+		m_logBuffer = dld->m_logBuffer;
 		m_hwndTaskTray = dld->m_hwndTaskTray;
 
 		IniFile ini;
@@ -75,6 +106,13 @@ public:
 		// set icons
 		setSmallIcon(m_hwnd, IDI_ICON_mayu);
 		setBigIcon(m_hwnd, IDI_ICON_mayu);
+
+		// the caption, and the one that says the control is held still
+		wchar_t caption[256];
+		if (GetWindowText(m_hwnd, caption, NUMBER_OF(caption)) == 0)
+			caption[0] = L'\0';
+		m_caption = caption;
+		m_captionPaused = loadString(IDS_logCaptionPaused);
 
 		// set font
 		ini.read(L"logFont", &m_lf, loadString(IDS_logFont));
@@ -134,6 +172,8 @@ public:
 
 	/// WM_DESTROY
 	BOOL wmDestroy() {
+		KillTimer(m_hwnd, ID_RefreshTimer);
+
 		// Backstop for a geometry change that never reached WM_EXITSIZEMOVE,
 		// e.g. a resize by the window manager or a snap.
 		savePlacement();
@@ -182,7 +222,7 @@ public:
 	    read here rather than in wmDpiChanged: by then the dialog manager has
 	    already rescaled the font and the view has already moved. */
 	void onDpiChangeBegin() override {
-		m_dpiWasAtBottom = isAtBottom();
+		m_dpiWasFollowing = m_follow.isFollowing();
 		m_dpiAnchor = -1;
 		int wasFirst = static_cast<int>(
 						   SendMessage(m_hwndEdit, EM_GETFIRSTVISIBLELINE,
@@ -211,13 +251,11 @@ public:
 			m_hfont = hfontNew;
 		}
 
-		if (m_dpiWasAtBottom) {
+		if (m_dpiWasFollowing) {
 			// The log follows its own tail, and a taller font fits fewer
 			// lines: anchoring the top line here would push the newest ones
-			// out of sight until the next line arrived.  Scrolling past the
-			// end clamps.
-			SendMessage(m_hwndEdit, EM_LINESCROLL, 0,
-						static_cast<LPARAM>(Edit_GetLineCount(m_hwndEdit)));
+			// out of sight until the next line arrived.
+			scrollToEnd();
 		} else if (0 <= m_dpiAnchor) {
 			int wantLine = static_cast<int>(
 							   SendMessage(m_hwndEdit, EM_LINEFROMCHAR,
@@ -233,13 +271,46 @@ public:
 		return result;
 	}
 
-	/// WM_SHOWWINDOW
+	/** WM_SHOWWINDOW
+
+	    The control is only brought into step while the dialog is on screen.
+	    Nothing is lost by that - LogBuffer is filled either way - and it means
+	    a log nobody is looking at costs nothing to display. */
 	BOOL wmShowWindow(BOOL i_isShown, int /* i_status */) {
 		if (i_isShown && m_restoreMaximized) {
 			m_restoreMaximized = false;
 			ShowWindow(m_hwnd, SW_SHOWMAXIMIZED);
 		}
+		if (i_isShown) {
+			// catch up on everything that arrived while it was hidden, and
+			// show the end again wherever the reader had left the control
+			m_follow.resume();
+			refresh();
+			SetTimer(m_hwnd, ID_RefreshTimer, kRefreshIntervalMillisec, NULL);
+		} else {
+			KillTimer(m_hwnd, ID_RefreshTimer);
+		}
 		return FALSE;
+	}
+
+	/** WM_SIZE
+
+	    A new width re-wraps the text, which moves the view without the reader
+	    doing anything.  While following, put it back at the end here rather
+	    than leave the next refresh to puzzle over the move. */
+	BOOL wmSize(DWORD i_fwSizeType, short i_nWidth, short i_nHeight) override {
+		BOOL result = LayoutManager::wmSize(i_fwSizeType, i_nWidth, i_nHeight);
+		if (m_follow.isFollowing())
+			scrollToEnd();
+		return result;
+	}
+
+	/// WM_TIMER
+	BOOL wmTimer(UINT_PTR i_id) {
+		if (i_id != ID_RefreshTimer)
+			return FALSE;
+		refresh();
+		return TRUE;
 	}
 
 	/// WM_COMMAND
@@ -252,10 +323,11 @@ public:
 		}
 
 		case IDC_BUTTON_clearLog: {
-			Edit_SetSel(m_hwndEdit, 0, Edit_GetTextLength(m_hwndEdit));
-			Edit_ReplaceSel(m_hwndEdit, L"");
+			// The tasktray window owns the lines, so it clears them; this is
+			// sent first so that the rebuild below has nothing left to show.
 			SendMessage(m_hwndTaskTray, WM_APP_dlglogNotify,
 						DlgLogNotify_logCleared, 0);
+			rebuild();
 			return TRUE;
 		}
 
@@ -280,6 +352,9 @@ public:
 				SetWindowFont(m_hwndEdit, hfontNew, true);
 				DeleteObject(m_hfont);
 				m_hfont = hfontNew;
+				// the new font re-wraps the text; see wmSize()
+				if (m_follow.isFollowing())
+					scrollToEnd();
 				IniFile().write(L"logFont", m_lf);
 			}
 			return TRUE;
@@ -308,22 +383,144 @@ public:
 	}
 
 private:
-	/** Is the end of the log in view?
+	/** Bring the edit control into step with the log, unless the reader is
+	    holding it still.
+
+	    What to do is worked out by LogFollow and LogView, which hold no
+	    window; this reads the control for them and puts the answer in. */
+	void refresh() {
+		if (!m_logBuffer || !IsWindowVisible(m_hwnd))
+			return;
+		int position = 0;
+		bool isAtEnd = readScroll(&position);
+		bool doesRefresh =
+			m_follow.shouldRefresh(position, isAtEnd, hasSelection());
+		showPaused(!doesRefresh);
+		if (!doesRefresh)
+			return;
+		LogViewUpdate update;
+		m_view.update(*m_logBuffer, &update);
+		applyUpdate(update);
+		noteWhereLeft();
+	}
+
+	/** Put what LogView decided into the control, and leave its end in view.
+
+	    Deletions happen before appends so that the control never has to hold
+	    both at once, and the whole tick is at most one delete at the front and
+	    one replacement near the end - of what differs between the tail
+	    shown and what the end is now - however many lines arrived.
+
+	    <p>This only runs while the control follows the end with nothing
+	    selected (see LogFollow), so where the reader was and what they had
+	    selected need no keeping.  EM_REPLACESEL scrolls the caret into view,
+	    which the delete at the front takes to the top; the append and the
+	    scroll at the end take it back down.</p> */
+	void applyUpdate(const LogViewUpdate &i_update) {
+		if (i_update.m_isRebuild) {
+			SetWindowText(m_hwndEdit, i_update.m_append.c_str());
+			int end = Edit_GetTextLength(m_hwndEdit);
+			Edit_SetSel(m_hwndEdit, end, end);
+			Edit_ScrollCaret(m_hwndEdit);
+			return;
+		}
+		if (i_update.isEmpty())
+			return;
+
+		const int drop = static_cast<int>(i_update.m_dropChars);
+		if (0 < drop) {
+			Edit_SetSel(m_hwndEdit, 0, drop);
+			Edit_ReplaceSel(m_hwndEdit, L"");
+		}
+		// What changed at the end goes in one replacement of just that: a
+		// count going up is a few characters in its brackets, and replacing
+		// more would repaint, and scroll, lines that did not change.
+		const int replace = static_cast<int>(i_update.m_replaceChars);
+		const int keep = static_cast<int>(i_update.m_keepChars);
+		if (0 < replace || !i_update.m_append.empty()) {
+			const int end = Edit_GetTextLength(m_hwndEdit);
+			const int to = (keep < end) ? end - keep : 0;
+			Edit_SetSel(m_hwndEdit, (replace < to) ? to - replace : 0, to);
+			Edit_ReplaceSel(m_hwndEdit, i_update.m_append.c_str());
+		}
+		SendMessage(m_hwndEdit, EM_LINESCROLL, 0,
+					static_cast<LPARAM>(Edit_GetLineCount(m_hwndEdit)));
+	}
+
+	/** Put the whole of the log into the control, replacing what is there,
+	    and follow its end again.
+
+	    Used when the control has been recreated for a word wrap change, and
+	    after the log has been cleared.  The cost is one pass over the buffer,
+	    which is why the ordinary path does not use it. */
+	void rebuild() {
+		m_view.reset();
+		m_follow.resume();
+		showPaused(false);
+		if (!m_logBuffer) {
+			SetWindowText(m_hwndEdit, L"");
+			return;
+		}
+		LogViewUpdate update;
+		m_view.update(*m_logBuffer, &update);	// reset() forces a rebuild
+		applyUpdate(update);
+		noteWhereLeft();
+	}
+
+	/// bring the end of the text into view, and note where that left it
+	void scrollToEnd() {
+		// scrolling past the end clamps
+		SendMessage(m_hwndEdit, EM_LINESCROLL, 0,
+					static_cast<LPARAM>(Edit_GetLineCount(m_hwndEdit)));
+		noteWhereLeft();
+	}
+
+	/// tell LogFollow where the control has just been left
+	void noteWhereLeft() {
+		int position = 0;
+		readScroll(&position);
+		m_follow.leftAt(position);
+	}
+
+	/** Where is the control scrolled to, and is the end of the log in view?
 
 	    Asked of the scroll bar rather than worked out from the font metrics and
 	    the formatting rectangle: the control already tracks this, in the same
 	    wrapped lines the scrolling messages count, and reading it moves
-	    nothing. */
-	bool isAtBottom() const {
+	    nothing.
+
+	    @param o_position	the scroll position, in wrapped lines
+	    @return whether the end is in view */
+	bool readScroll(int *o_position) const {
+		*o_position = 0;
 		SCROLLINFO si;
 		memset(&si, 0, sizeof(si));
 		si.cbSize = sizeof(si);
 		si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
 		if (!GetScrollInfo(m_hwndEdit, SB_VERT, &si))
 			return false;
+		*o_position = si.nPos;
 		if (si.nPage == 0)		// everything fits; nothing to scroll past
 			return true;
 		return si.nMax <= si.nPos + static_cast<int>(si.nPage) - 1;
+	}
+
+	/// is any of the text selected ?
+	bool hasSelection() const {
+		DWORD start = 0;
+		DWORD end = 0;
+		SendMessage(m_hwndEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&start),
+					reinterpret_cast<LPARAM>(&end));
+		return start != end;
+	}
+
+	/// say in the caption whether the control is being held still
+	void showPaused(bool i_isPaused) {
+		if (i_isPaused == m_isPausedShown || m_captionPaused.empty())
+			return;
+		m_isPausedShown = i_isPaused;
+		SetWindowText(m_hwnd, (i_isPaused ? m_captionPaused
+							   : m_caption).c_str());
 	}
 
 	/** Build the log font for a given DPI.
@@ -358,16 +555,6 @@ private:
 	    moving it would be noticeable.
 	*/
 	void recreateEdit() {
-		std::wstring text;
-		int length = GetWindowTextLength(m_hwndEdit);
-		if (0 < length) {
-			text.resize(static_cast<size_t>(length));
-			// &text[0] is contiguous and writable; the terminator goes into
-			// the slot resize() reserved for it
-			length = GetWindowText(m_hwndEdit, &text[0], length + 1);
-			text.resize(static_cast<size_t>(length < 0 ? 0 : length));
-		}
-
 		RECT rc;
 		GetWindowRect(m_hwndEdit, &rc);
 		MapWindowPoints(NULL, m_hwnd, reinterpret_cast<POINT *>(&rc), 2);
@@ -395,12 +582,10 @@ private:
 
 		SetWindowFont(m_hwndEdit, m_hfont, false);
 		Edit_LimitText(m_hwndEdit, 0);
-		if (!text.empty()) {
-			SetWindowText(m_hwndEdit, text.c_str());
-			int end = Edit_GetTextLength(m_hwndEdit);
-			Edit_SetSel(m_hwndEdit, end, end);
-			Edit_ScrollCaret(m_hwndEdit);
-		}
+		// The text is put back from LogBuffer rather than carried across from
+		// the old control: the lines live there now, so reading them out of
+		// the control first would only be a longer way round.
+		rebuild();
 
 		// restore the original slot in the z-order, hence in the tab order
 		SetWindowPos(m_hwndEdit, prev ? prev : HWND_TOP, 0, 0, 0, 0,
@@ -577,6 +762,8 @@ INT_PTR CALLBACK dlgLog_dlgProc(HWND i_hwnd, UINT i_message,
 		case WM_SHOWWINDOW:
 			return wc->wmShowWindow(static_cast<BOOL>(i_wParam),
 									static_cast<int>(i_lParam));
+		case WM_TIMER:
+			return wc->wmTimer(static_cast<UINT_PTR>(i_wParam));
 		case WM_DESTROY:
 			return wc->wmDestroy();
 		case WM_NCDESTROY:

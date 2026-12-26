@@ -332,7 +332,7 @@ NYS_API bool nys_resolve_config_path(const char*  name,
 
 /// Ask the Engine to execute an ad-hoc key sequence.
 /// - Must NOT be called from on_load_setting.
-/// - actions must NOT contain &ExecUserFunc (infinite-loop guard).
+/// - actions must NOT contain &ExecUserFunc or @FuncName (infinite-loop guard).
 NYS_API bool nys_exec_keyseq(const char* actions);
 
 

@@ -1769,7 +1769,227 @@ int main()
 		}
 	}
 
-	int total = (int)(sizeof(combos) / sizeof(combos[0])) + 26;
+	// Defining a keymap again under the same name reopens it: the window and
+	// the parent given the second time are ignored.  That stays, but used to
+	// happen without a word, so a `window` meant as a new one in a user's
+	// configuration silently matched nothing.
+	{
+		printf("[%d] keymap redefinition is reported ... ", idx + 27);
+		fflush(stdout);
+
+		writeUtf8File(exeDir + L"\\__redef__.rb",
+			L"load \"109.mayu.rb\"\n"
+			L"keymap \"Other\", parent: \"Global\"\n"
+			L"window \"W\", class: /first\\.exe/, parent: \"Global\"\n"
+			L"window \"W\", class: /second\\.exe/\n"
+			L"window \"W\", parent: \"Other\"\n"
+			// spelling out what it already is, or nothing at all, is fine
+			L"window \"W\", class: /first\\.exe/, parent: \"Global\"\n"
+			L"window \"W\" do\n"
+			L"  key[\"C-A-S-B\"] = \"&DescribeBindings\"\n"
+			L"end\n");
+
+		Symbols syms;
+		std::wstring log;
+		std::shared_ptr<Setting> s = buildSetting(
+			exeDirU8 + "\\__redef__.rb", syms, 1, nullptr, &log);
+
+		auto count = [&](const wchar_t *text) {
+			int n = 0;
+			for (size_t p = log.find(text); p != std::wstring::npos;
+				 p = log.find(text, p + 1))
+				++n;
+			return n;
+		};
+		Keymaps::KeymapPtrList first, second;
+		if (s) {
+			s->m_keymaps.searchWindow(&first, L"C:\\first.exe:Cls", L"");
+			s->m_keymaps.searchWindow(&second, L"C:\\second.exe:Cls", L"");
+		}
+		Keymap *w = s ? s->m_keymaps.searchByName(L"W") : nullptr;
+
+		if (!s) {
+			printf("FAIL (load failed)\n");
+			++failures;
+		} else if (count(L"`W': already defined") != 2 ||
+				   count(L"window /second\\.exe/ given here is ignored "
+						 L"(keeps window /first\\.exe/)") != 1 ||
+				   count(L"parent `Other' given here is ignored "
+						 L"(keeps `Global')") != 1) {
+			printf("FAIL (warnings not as expected)\n");
+			++failures;
+		} else if (first.empty() || first.front() != w ||
+				   (!second.empty() && second.front() == w) ||
+				   w->getParentKeymap() != s->m_keymaps.searchByName(L"Global")) {
+			printf("FAIL (the first definition did not stay in force)\n");
+			++failures;
+		} else {
+			printf("OK\n");
+		}
+	}
+
+	// A keymap named as a parent before its own definition used to be created
+	// empty on the spot, and the definition that followed was then taken for a
+	// redefinition and dropped: the window never matched anything.
+	{
+		printf("[%d] parent defined after its child ... ", idx + 28);
+		fflush(stdout);
+
+		writeUtf8File(exeDir + L"\\__fwd_parent__.rb",
+			L"load \"109.mayu.rb\"\n"
+			L"window \"A\", class: /a\\.exe/, parent: \"B\"\n"
+			L"window \"Mid\", class: /b\\.exe/, parent: \"Global\"\n"
+			L"window \"B\", class: /b\\.exe/, parent: \"Global\" do\n"
+			L"  key[\"C-A-S-B\"] = \"&DescribeBindings\"\n"
+			L"end\n"
+			L"window \"C\", class: /c\\.exe/, parent: \"Nowhere\"\n");
+
+		Symbols syms;
+		std::wstring log;
+		std::shared_ptr<Setting> s = buildSetting(
+			exeDirU8 + "\\__fwd_parent__.rb", syms, 1, nullptr, &log);
+
+		Keymaps::KeymapPtrList found;
+		Keymap *a = nullptr, *b = nullptr;
+		if (s) {
+			s->m_keymaps.searchWindow(&found, L"C:\\b.exe:Cls", L"");
+			a = s->m_keymaps.searchByName(L"A");
+			b = s->m_keymaps.searchByName(L"B");
+		}
+
+		if (!s) {
+			printf("FAIL (load failed)\n");
+			++failures;
+		} else if (log.find(L"already defined") != std::wstring::npos) {
+			printf("FAIL (the definition was taken for a redefinition)\n");
+			++failures;
+		} else if (!a || !b || a->getParentKeymap() != b ||
+				   b->getParentKeymap() != s->m_keymaps.searchByName(L"Global")) {
+			printf("FAIL (parent links broken)\n");
+			++failures;
+		} else if (found.empty() || found.front() != b) {
+			// defined last, so it has to win over "Mid"
+			printf("FAIL (B does not match, or does not take precedence)\n");
+			++failures;
+		} else if (log.find(L"`Nowhere': used as a parent but never defined.")
+				   == std::wstring::npos) {
+			printf("FAIL (undefined parent not reported)\n");
+			++failures;
+		} else {
+			printf("OK\n");
+		}
+	}
+
+	// @FuncName is shorthand for &ExecUserFunc(FuncName), arguments and all,
+	// in a .rb assignment and in .mayu alike.  Spelled both ways, the two
+	// settings have to come out the same.
+	{
+		printf("[%d] @FuncName ... ", idx + 29);
+		fflush(stdout);
+
+		struct { const wchar_t *tag; const wchar_t *plain, *args, *mayu; } forms[] = {
+			{ L"at", L"@T29Plain", L"@T29Args(1, \"x\")", L"@T29Mayu(2, \"y\")" },
+			{ L"amp", L"&ExecUserFunc(T29Plain)", L"&ExecUserFunc(T29Args, 1, \"x\")",
+			  L"&ExecUserFunc(T29Mayu, 2, \"y\")" },
+		};
+		std::wstring dumps[2];
+		bool loaded = true;
+		for (int i = 0; i < 2; ++i) {
+			std::wstring base = exeDir + L"\\__uf_" + forms[i].tag + L"__";
+			writeUtf8File(base + L".mayu",
+				L"include \"109.mayu\"\n"
+				L"keymap Global\n"
+				L"key C-A-S-K = " + std::wstring(forms[i].mayu) + L"\n");
+			writeUtf8File(base + L".rb",
+				L"load \"__uf_" + std::wstring(forms[i].tag) + L"__.mayu\"\n"
+				L"key[\"C-A-S-F\"] = '" + forms[i].plain + L"'\n"
+				L"key[\"C-A-S-G\"] = '" + forms[i].args + L"'\n"
+				L"key[\"C-A-S-H\"] = 'A " + forms[i].plain + L" B'\n");
+			Symbols syms;
+			std::shared_ptr<Setting> s =
+				buildSetting(wideToUtf8(base + L".rb"), syms);
+			if (!s) loaded = false;
+			else dumps[i] = dumpSetting(*s);
+		}
+
+		if (!loaded) {
+			printf("FAIL (load failed)\n");
+			++failures;
+		} else if (dumps[1].find(L"T29Args") == std::wstring::npos ||
+				   dumps[1].find(L"T29Mayu") == std::wstring::npos) {
+			printf("FAIL (the reference setting lacks the calls)\n");
+			++failures;
+		} else if (dumps[0] != dumps[1]) {
+			printf("FAIL (@FuncName differs from &ExecUserFunc)\n");
+			++failures;
+		} else {
+			printf("OK\n");
+		}
+	}
+
+	// exec_keyseq must not call a user function, which would recurse without
+	// end.  The check used to search the text, so it missed &execuserfunc in
+	// lower case and refused any '@', even one inside a quoted argument.
+	{
+		printf("[%d] exec_keyseq refuses user functions ... ", idx + 30);
+		fflush(stdout);
+
+		writeUtf8File(exeDir + L"\\__uf_recurse__.rb",
+			L"load \"109.mayu.rb\"\n"
+			L"deffunc \"T30\" do\n"
+			L"  r = lambda do |a|\n"
+			L"    next \"ok\" if exec_keyseq(a)\n"
+			L"    NYamy.last_error.to_s.include?(\"must not contain\") ? \"refused\" : \"failed\"\n"
+			L"  end\n"
+			L"  log.info \"T30 at=#{r.call('@T30')}\" +\n"
+			L"           \" lower=#{r.call('&execuserfunc(T30)')}\" +\n"
+			L"           \" nested=#{r.call('A (&ExecUserFunc(T30))')}\" +\n"
+			L"           \" arg=#{r.call('&Repeat((@T30), 2)')}\" +\n"
+			L"           \" quoted=#{r.call('&HelpMessage(t, \"a@b\")')}\"\n"
+			L"end\n");
+
+		ExecUserFuncRequest req;
+		req.name = wstringi(L"T30");
+		req.context.scanCode = 0x1e;
+		std::vector<ExecUserFuncRequest> execs = { req };
+
+		std::wstring logPath = exeDir + L"\\__uf_recurse__.txt";
+		fflush(stderr);
+		int savedFd = _dup(_fileno(stderr));
+		FILE *redirected = nullptr;
+		_wfreopen_s(&redirected, logPath.c_str(), L"w", stderr);
+
+		Symbols syms;
+		std::shared_ptr<Setting> s =
+			buildSetting(exeDirU8 + "\\__uf_recurse__.rb", syms, 1, &execs);
+
+		fflush(stderr);
+		_dup2(savedFd, _fileno(stderr));
+		_close(savedFd);
+		clearerr(stderr);
+
+		std::string got;
+		{
+			std::ifstream in(logPath.c_str());
+			std::string line;
+			while (std::getline(in, line))
+				if (line.find("T30 ") != std::string::npos) got = line;
+		}
+		const char *want = "T30 at=refused lower=refused nested=refused"
+		                   " arg=refused quoted=ok";
+
+		if (!s) {
+			printf("FAIL (load failed)\n");
+			++failures;
+		} else if (got.find(want) == std::string::npos) {
+			printf("FAIL (got \"%s\")\n", got.c_str());
+			++failures;
+		} else {
+			printf("OK\n");
+		}
+	}
+
+	int total = (int)(sizeof(combos) / sizeof(combos[0])) + 30;
 	printf("\n%s (%d/%d passed)\n",
 	       failures == 0 ? "ALL PASSED" : "FAILURES",
 	       total - failures, total);

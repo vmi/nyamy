@@ -10,6 +10,7 @@
 #  include "adhoc_keyseq.h"
 #  include "msgstream.h"
 #  include "hook.h"
+#  include "os_input.h"
 #  include <atomic>
 #  include <deque>
 #  include <functional>
@@ -73,6 +74,49 @@ private:
 
 	using ThreadIds = std::list<DWORD /*ThreadId*/>;	///
 
+	/** A condition that holds for a while and would otherwise be reported once
+	    per key event.  The log is a fixed size ring, so a per-event message
+	    throws away the lines that explain how the condition started - which is
+	    exactly what is wanted when it is investigated.  Report the first
+	    occurrence, count the rest, and report the total when it clears. */
+	class StickyNotice
+	{
+	public:
+		///
+		StickyNotice() : m_isActive(false), m_suppressed(0) { }
+
+		/// true when the caller should write the message now
+		bool shouldReport() {
+			if (m_isActive) {
+				++ m_suppressed;
+				return false;
+			}
+			m_isActive = true;
+			m_suppressed = 0;
+			return true;
+		}
+
+		/// End the condition.  Returns false when it was not active; otherwise
+		/// *o_suppressed gets how many occurrences went unreported.
+		bool clear(size_t *o_suppressed) {
+			if (!m_isActive)
+				return false;
+			*o_suppressed = m_suppressed;
+			m_isActive = false;
+			m_suppressed = 0;
+			return true;
+		}
+
+		///
+		bool isActive() const {
+			return m_isActive;
+		}
+
+	private:
+		bool m_isActive;				/// has it been reported ?
+		size_t m_suppressed;			/// occurrences since then
+	};
+
 	/// current status in generateKeyboardEvents
 	class Current
 	{
@@ -92,6 +136,11 @@ private:
 	};
 
 	friend class FunctionParam;
+	/** Unit tests drive applySetting() and the helpers around it directly:
+	    the paths they cover start from a foreground window, which a test
+	    cannot choose.  A friend declaration does not change what is generated
+	    for the shipped build. */
+	friend class EngineTestAccess;
 
 	/// part of keySeq
 	enum Part {
@@ -247,6 +296,7 @@ private:
 	// setting
 	HWND m_hwndAssocWindow;			/** associated window (we post
                                                     message to it) */
+	OsInput &m_osInput;				/// keyboard and mouse of the OS
 	std::atomic<std::shared_ptr<Setting>> m_setting;  ///< current setting
 
 	// engine thread state
@@ -256,7 +306,27 @@ private:
 	/// engine thread exit flag; guarded by m_queueMutex.  The queue itself
 	/// outlives it, because its producers do (see signalStop).
 	bool m_isStopping;
+	/** Guards m_inputQueue and m_isStopping, and holds this together:
+	    - every access to the queue, by the producers and by the engine thread
+	      alike, is made under it
+	    - whenever nobody holds it, a queue that is not empty has m_readEvent
+	      signaled.  Producers push and set the event under it; the engine
+	      thread resets the event under it, and only when the queue is empty.
+	      unlocked() sets the event without it, which can only wake the engine
+	      thread for nothing.
+	    - its holders take nothing else while they hold it: the producers do
+	      not touch m_mutex or the log, and the engine thread lets go of it
+	      before it injects anything or takes m_mutex.  A hook kept waiting on
+	      it is a key that may time out and get past this engine. */
 	HANDLE m_queueMutex;
+	/** The Pause key event whose second half the keyboard hook may get to see
+	    as a NumLock: when it came and whether it was a release.  Only the
+	    keyboard hook thread touches it. */
+	struct PauseEvent {
+		bool m_isPending;
+		bool m_isRelease;
+		DWORD m_time;
+	} m_pauseEvent;
 	MSLLHOOKSTRUCT m_msllHookCurrent;
 	/** Mouse buttons the hook has seen pressed, as a bit per E1 scan code.
 	    One flag for every button was not enough: releasing any button cleared
@@ -266,10 +336,6 @@ private:
 	bool m_dragging;
 	/// E1 scan code of the button that owns the drag, 0 when there is none
 	USHORT m_dragButton;
-	/** Foreground process the UIPI answer below was reached for, and that
-	    answer.  Only the mouse hook thread touches these. */
-	DWORD m_uipiPid;
-	bool m_uipiBlocked;
 	/** Setting::m_dragThreshold scaled to the monitor the drag started on.
 
 	    Resolved when the button goes down rather than per mouse move: the
@@ -278,8 +344,10 @@ private:
 	LONG m_dragThresholdPx;
 	InputHandler m_keyboardHandler;
 	InputHandler m_mouseHandler;
-	HANDLE m_readEvent;				/** reading from mayu device
-                                                    has been completed */
+	/// wakes the engine thread for m_inputQueue; manual reset, so that a
+	/// SetEvent() that falls between the release and the wait in
+	/// SignalObjectAndWait() is kept for it.  See m_queueMutex.
+	HANDLE m_readEvent;
 	OVERLAPPED m_ol;				/** for async read/write of
 						    mayu device */
 	HANDLE m_hookPipe;				/// named pipe for &SetImeString
@@ -322,6 +390,17 @@ private:
                                                     on win32 ? */
 	std::atomic<bool> m_resyncForceRequested;	/** force resyncKeyStates
                                                     on next handler wakeup */
+	std::atomic<bool> m_releaseAllRequested;	/** releaseAllKeys() on next
+                                                    handler wakeup */
+	bool m_wasOutOfReach;			/** the foreground was last a window
+                                                    or a desktop this process
+                                                    has no hold over */
+	/** Modifier keys released by this engine, where the OS has not been seen
+	    to follow; see injectRelease().  Scan codes rather than keys, so that
+	    they outlive a change of the Setting. */
+	std::vector<ScanCode> m_unconfirmedReleases;
+	Key m_inputKey;				/** scan codes of the key event so
+                                                    far; some keys take several */
 	Key *m_lastGeneratedKey;			/// last generated key
 	Key *m_lastPressedKey[2];			/// last pressed key
 	ModifiedKey m_oneShotKey;			/// one shot key
@@ -351,6 +430,11 @@ private:
 	HWND m_hwndFocus;				/// current focus window
 	ThreadIds m_attachedThreadIds;	///
 	ThreadIds m_detachedThreadIds;	///
+
+	// conditions the key handler would otherwise report once per event
+	StickyNotice m_noticeSettingNotReady;	/// no Setting yet
+	StickyNotice m_noticeNoFocusOfThread;	/// m_currentFocusOfThread == NULL
+	StickyNotice m_noticeNoKeymap;		/// m_currentKeymap == NULL
 
 	// for functions
 	KeymapPtrList m_keymapPrefixHistory;		/// for &amp;KeymapPrevPrefix
@@ -386,17 +470,17 @@ public:
                                                     dialog's edit) */
 
 private:
-	/** Nesting level of the detail log, in units of two spaces.  Only the
-	    keyboard handler thread touches these three.
-	*/
-	int m_logIndent;
+	// Only the keyboard handler thread touches these three.
+
 	/// true while generateModifierEvents() is running
 	bool m_isGeneratingModifiers;
-	/** True once the "Gen Modifiers" header has been written for the current
-	    block.  The header is deferred until a modifier is actually generated,
-	    because the block is empty most of the time.
+	/** True while the "Gen Modifiers" block is open.  The header is deferred
+	    until a modifier is actually generated, because the block is empty most
+	    of the time.
 	*/
 	bool m_modifierHeaderWritten;
+	/// the block of the key event being processed; see outputInputToLog()
+	LogBlock m_inputLogBlock;
 
 public:
 	/// keyboard handler thread
@@ -408,12 +492,10 @@ private:
 	unsigned int keyboardDetour(KBDLLHOOKSTRUCT *i_kid);
 	///
 	unsigned int mouseDetour(WPARAM i_message, MSLLHOOKSTRUCT *i_mid);
-	/// would UIPI drop the input injected from here ?
-	bool isInjectionBlocked();
-	///
-	unsigned int injectInput(const KEYBOARD_INPUT_DATA *i_kid, const KBDLLHOOKSTRUCT *i_kidRaw);
+	/// hand an input event to the OS; E1 scan codes stand for the mouse
+	void injectInput(const KEYBOARD_INPUT_DATA *i_kid);
 	/// inject an event that bypassed the keymap, updating the pressed state
-	unsigned int injectInputThrough(const KEYBOARD_INPUT_DATA *i_kid, Key *i_key);
+	void injectInputThrough(const KEYBOARD_INPUT_DATA *i_kid, Key *i_key);
 
 private:
 	/// keyboard handler thread
@@ -421,8 +503,51 @@ private:
 	///
 	void keyboardHandler();
 
+	/** Process one key event.  Engine thread only, with m_mutex held once.
+
+	    Split out of keyboardHandler() so that it can be exercised without the
+	    engine thread and without a foreground window. */
+	void handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid);
+
 	/// activate a Setting.  Engine thread only, called at an event boundary.
 	void applySetting(std::shared_ptr<Setting> i_setting);
+
+	/** Fill a FocusOfThread's keymap list from i_setting when it is empty.
+
+	    Every consumer of m_keymaps assumes at least one entry: the generators
+	    read front() off it and &OtherWindowClass walks it with ++.  A thread
+	    that reported its focus before the first Setting existed is registered
+	    with an empty list (setFocus), and setFocus does not come back to it
+	    while the window has not changed.  applySetting() refills all of them,
+	    so an empty list here means the entry was missed; heal it rather than
+	    leave that thread without a keymap.
+
+	    Returns true when the list was empty and has been filled.  Free of
+	    Win32 state, unlike its caller, so it can be exercised in a test. */
+	bool ensureKeymaps(FocusOfThread *io_fot,
+					   const std::shared_ptr<Setting> &i_setting);
+
+	/** Can an ad-hoc key sequence be generated right now ?
+
+	    Unlike a key event there is no pass-through to fall back on: with no
+	    current keymap the generators would dereference NULL and read front()
+	    off an empty list.  *o_reason gets a note worth logging, or stays NULL
+	    for the cases ordinary enough to keep quiet about.
+
+	    Split out of keyboardHandler() so that it can be exercised without the
+	    engine thread and without a foreground window. */
+	bool canRunAdHocKeySeq(const AdHocKeySeq &i_item,
+						   const std::shared_ptr<Setting> &i_setting,
+						   const wchar_t **o_reason) const;
+
+	/** Report a StickyNotice as it starts and as it clears; see StickyNotice.
+
+	    i_doesReportRecovery is false for a condition whose end is not news:
+	    saying "recovered" of a state that was never wrong reads as though it
+	    had been, and the line that ends it says so already. */
+	void reportSticky(StickyNotice *io_notice, bool i_isActive,
+					  LogLevel i_level, const wchar_t *i_message,
+					  bool i_doesReportRecovery = true);
 
 	/// check focus window
 	void checkFocusWindow();
@@ -431,20 +556,21 @@ private:
 	/// fix modifier key
 	bool fixModifierKey(ModifiedKey *io_mkey, Keymap::AssignMode *o_am);
 
-	/// write 2 spaces per nesting level; m_log must already be acquired
-	void logIndent(int i_level);
 	/// write one key line; m_log must already be acquired
 	void writeKeyLine(const Key *i_key, const ModifiedKey &i_mkey,
 					  const wchar_t *i_mark, const wchar_t *i_note);
-	/// write a "*" note line at the current nesting level
+	/// write a "*" note line
 	void logNote(LogLevel i_level, const wchar_t *i_text);
 	/// output one key to the log
 	void outputToLog(const Key *i_key, const ModifiedKey &i_mkey,
 					 LogLevel i_level, const wchar_t *i_mark,
 					 const wchar_t *i_note = NULL);
-	/// output a physical key event; opens a new block in the log
+	/** Output a physical key event, and open its block in the log.  The block
+	    stays open for everything the event sets off, and keyboardHandler()
+	    closes it when the event is done with.  i_isModifier, the answer of
+	    fixModifierKey(), adds a note that the key is a modifier key. */
 	void outputInputToLog(const Key *i_key, const ModifiedKey &i_mkey,
-						  LogLevel i_level);
+						  LogLevel i_level, bool i_isModifier = false);
 
 	/// genete modifier events
 	void generateModifierEvents(const Modifier &i_mod);
@@ -473,6 +599,34 @@ private:
 
 	/// drop pressed-key marks that no longer match the OS key state
 	void resyncKeyStates(bool i_force);
+	/// let go of every key and forget what was pressed
+	void releaseAllKeys();
+	/// is there anything for handleRequests() to do ?
+	bool hasRequests() const {
+		return m_releaseAllRequested || m_resyncForceRequested;
+	}
+	/// do what other threads have asked for.  Engine thread, without m_mutex
+	void handleRequests();
+
+	/// does this engine itself hold the key down on Win32 ?
+	bool isHeldOnWin32(const ScanCode &i_scanCode) const;
+
+	/** Release a key, and remember it unless the OS is seen to follow.
+
+	    A release is lost without a trace when the foreground changes to an
+	    elevated window or to a secure desktop before it is sent: SendInput()
+	    reports success in the first case.  The OS then holds the key down
+	    while this engine takes it to be up. */
+	void injectRelease(const ScanCode &i_scanCode);
+
+	/** Release a key the OS holds down although this engine does not.  i_note
+	    tells in the log how it came to that. */
+	void releaseStuckKey(const ScanCode &i_scanCode, const wchar_t *i_note);
+
+	/** Send the releases again that the OS did not follow.  i_scanCode and
+	    i_isPressed are the key event about to be processed: a key that has
+	    just been pressed again is none of them any more. */
+	void resendLostReleases(const ScanCode &i_scanCode, bool i_isPressed);
 
 	/// queue the release of the drag pseudo key; call with m_queueMutex held
 	void endDrag();
@@ -498,6 +652,26 @@ private:
 	    entry points to drop what they were about to do; see the comment on
 	    that member.  Shutdown sets m_isAborting and the caller unwinds. */
 	WaitResult waitWhileUnlocked(HANDLE i_event, DWORD i_timeout);
+
+	/** Write a "*" note on a wait that began at i_start: "{i_what}waited N ms,
+	    started hh:mm:ss.SSS".  Every line of a block carries the time the block
+	    closed, so without this a long wait inside a key event would leave no
+	    trace of when it began. */
+	void logWait(LogLevel i_level, const wchar_t *i_what,
+				 const FILETIME &i_start);
+
+	/** Hand the key on to i_c.m_keymap from inside a function: report where
+	    it goes unless the function's own line already names it, close the
+	    function's block in the log, and process the key there.
+
+	    A key with no assignment walks from keymap to keymap this way, one
+	    function inside the next.  Closing the block before handing on keeps
+	    that chain at one depth in the log rather than a step deeper at each
+	    link.  Call it before anything in the function opens a block of its
+	    own: blocks are counted, not named, so that one would be closed
+	    instead. */
+	void forwardKey(FunctionParam *i_param, const Current &i_c,
+					bool i_doesReport);
 
 	/// get current modifiers
 	Modifier getCurrentModifiers(Key *i_key, bool i_isPressed);
@@ -717,8 +891,8 @@ private:
 #  undef FUNCTION_FRIEND
 
 public:
-	///
-	Engine(womsgstream &i_log);
+	/// i_osInput has to outlive the engine
+	Engine(womsgstream &i_log, OsInput &i_osInput);
 	///
 	~Engine();
 
@@ -749,13 +923,13 @@ public:
 		m_isLogMode = false;
 	}
 
-	/// enable/disable engine
-	void enable(bool i_isEnabled = true) {
-		m_isEnabled = i_isEnabled;
-	}
+	/** enable/disable engine.  Disabling it also lets go of the keys it holds
+	    down and starts it over with no key pressed: from then on it does not
+	    see any of them released. */
+	void enable(bool i_isEnabled = true);
 	///
 	void disable() {
-		m_isEnabled = false;
+		enable(false);
 	}
 	///
 	bool getIsEnabled() const {
@@ -764,6 +938,17 @@ public:
 
 	/// request a forced key state resync (called on session unlock)
 	void unlocked();
+
+	/** Tell which window has come to the foreground.  Keys released in front
+	    of a more privileged one are not seen to be, so coming back from there
+	    requests a forced key state resync.  UI thread only. */
+	void foregroundChanged(HWND i_hwnd);
+
+	/** Tell that another desktop is on the screen, the one of the UAC prompt
+	    for example, or that this one is back.  i_foreground is the window in
+	    the foreground now, NULL while the other desktop is there.  Keys
+	    released over there are not seen to be either.  UI thread only. */
+	void desktopSwitched(HWND i_foreground);
 
 	/// associated window
 	void setAssociatedWndow(HWND i_hwnd) {
@@ -914,8 +1099,10 @@ public:
 	bool m_isPressed;				/// is key pressed ?
 	HWND m_hwnd;					///
 	Engine::Current m_c;				/// new context
-	bool m_doesNeedEndl;				/// need endl ?
 	const ActionFunction *m_af;			///
+	/** The function's own block in the log, which Engine::forwardKey()
+	    closes early; NULL when the function was not run from a key. */
+	LogBlock *m_logBlock = NULL;
 };
 
 

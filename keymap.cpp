@@ -181,8 +181,11 @@ ModifiedKey KeySeq::getFirstModifiedKey() const
 std::wostream &operator<<(std::wostream &i_ost, const KeySeq &i_ks)
 {
 	for (KeySeq::Actions::const_iterator
-			i = i_ks.m_actions.begin(); i != i_ks.m_actions.end(); ++ i)
-		i_ost << **i << L" ";
+			i = i_ks.m_actions.begin(); i != i_ks.m_actions.end(); ++ i) {
+		if (i != i_ks.m_actions.begin())
+			i_ost << L" ";
+		i_ost << **i;
+	}
 	return i_ost;
 }
 
@@ -435,9 +438,11 @@ void Keymap::describe(std::wostream &i_ost, DescribeParam *i_dp) const
 			Modifier::Type type = static_cast<Modifier::Type>(t);
 			const Keymap::ModAssignments &ma = getModAssignments(type);
 			if (ma.size()) {
-				i_ost << L" mod " << type << L"  = ";
+				i_ost << L"  mod " << type << L" = ";
 				for (Keymap::ModAssignments::const_iterator
 						j = ma.begin(); j != ma.end(); ++ j) {
+					if (j != ma.begin())
+						i_ost << L" ";
 					switch (j->m_assignMode) {
 					case Keymap::AM_true:
 						i_ost << L"!";
@@ -451,7 +456,7 @@ void Keymap::describe(std::wostream &i_ost, DescribeParam *i_dp) const
 					default:
 						break;
 					}
-					i_ost << *j->m_key << L" ";
+					i_ost << *j->m_key;
 				}
 				i_ost << std::endl;
 			}
@@ -480,14 +485,12 @@ void Keymap::describe(std::wostream &i_ost, DescribeParam *i_dp) const
 			if (i->m_modifiedKey.m_key == *e)
 				break;
 		if (*e)
-			i_ost << L" event " << *i->m_modifiedKey.m_key;
+			i_ost << L"  event " << *i->m_modifiedKey.m_key;
 		else
-			i_ost << L" key " << i->m_modifiedKey;
-		i_ost << L"  = " << *i->m_keySeq << std::endl;
+			i_ost << L"  key " << i->m_modifiedKey;
+		i_ost << L" = " << *i->m_keySeq << std::endl;
 		i_dp->m_dk.push_back(i->m_modifiedKey);
 	}
-
-	i_ost << std::endl;
 
 	if (m_parentKeymap)
 		m_parentKeymap->describe(i_ost, i_dp);
@@ -550,6 +553,24 @@ Keymap *Keymaps::add(const Keymap &i_keymap)
 		return k;
 	m_keymapList.push_front(i_keymap);
 	return &m_keymapList.front();
+}
+
+
+// replace keymap
+Keymap *Keymaps::replace(Keymap *io_keymap, const Keymap &i_keymap)
+{
+	// The front is what searchWindow() finds first, and what is found first
+	// wins; a later definition has to beat the ones made before it.  splice()
+	// relinks the node without moving the element, so pointers held by child
+	// keymaps survive.
+	for (KeymapList::iterator
+			i = m_keymapList.begin(); i != m_keymapList.end(); ++ i)
+		if (&*i == io_keymap) {
+			*i = i_keymap;
+			m_keymapList.splice(m_keymapList.begin(), m_keymapList, i);
+			return io_keymap;
+		}
+	return NULL;
 }
 
 

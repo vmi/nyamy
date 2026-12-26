@@ -345,6 +345,16 @@ C API 対応: `nys_scancode_map_length()` / `nys_scancode_map_entry(idx, from, t
 - `resetQueue()` がマップのキャッシュを捨てた後に呼ぶので、設定ロードのたびに
   レジストリを読み直す。
 
+### `nls_key?(キー名 or スキャンコード)` — NLS キーの判定
+
+`defoption "nls-keys", ...` に登録されたキーなら true を返す。引数の解決は `sc()` と同じ。
+`default.mayu.rb` が、NLS キーとして扱われている 英数 / CapsLock を Control にしないために使っている。
+
+- 判定に使うのは直近の `nys_def_option("nls-keys", ...)` の内容で、Setting の構築と同じ方法で解釈する。
+  その呼び出しより後に `defkey` したキーは、オプションを設定し直すまで見えない。
+
+C API 対応: `nys_is_nls_key_word(word)` (word の解決は `nys_sc_resolve` と同じ経路)
+
 ### 対応範囲
 
 本機能は mruby DSL (`.mayu.rb`) のみに実装する。レジストリ参照＋条件分岐という
@@ -475,7 +485,7 @@ window "SomeWin",
 window "EmacsEdit", class: /:Edit$/, parent: "EmacsMove"
 ```
 
-C API 対応: `nys_begin_keymap(keymap_type, name, window_class, window_title, op, parent_name, default_keyseq_idx)`
+C API 対応: `nys_def_keymap(scope, keyword, name, window_class, window_title, op, parent_name, default_keyseq_idx)`
 
 | Ruby 引数 | C API 引数 |
 |-----------|-----------|
@@ -489,15 +499,14 @@ C API 対応: `nys_begin_keymap(keymap_type, name, window_class, window_title, o
 
 #### ブロックのスコープ
 
-ブロックを渡した場合のみ、`dsl_begin_keymap()` は
-`nys_push_keymap()` → `nys_begin_keymap()` → `instance_eval` → `nys_pop_keymap()`
-の順に呼ぶ。ブロックを抜けると直前のキーマップに戻るので、ブロックの後に書いた
-`key` は書いたとおりの位置に入る。入れ子も同様に動く。
+`keymap` / `keymap2` / `window` は、キーマップを宣言するだけで、以後の割り当ての行き先は決めない。共通の実装 `defineKeymap()` は次のように呼び分ける。
 
-ブロックなしの形式は push / pop を呼ばず、次の `nys_begin_keymap()` まで有効なまま
-になる。`.mayu` と同じ挙動で、既存の設定ファイルはこれに依存している。
+- **ブロック付き:** `nys_def_keymap(NYsKeymapScope_Block, ...)` → `instance_eval` → `nys_end_keymap()`。ブロックを抜けると直前のキーマップに戻るので、ブロックの後に書いた `key` は書いたとおりの位置に入る。入れ子も同様に動く
+- **ブロック無し:** `nys_def_keymap(NYsKeymapScope_Declare, ...)` だけ。現在のキーマップは動かないので、後に続く `key` が宣言したキーマップに入ることはない
 
-ブロック内で例外が起きると pop されないまま巻き戻るが、その場合は
+`.mayu` コンパイラは `NYsKeymapScope_Enter` 相当 (次の `keymap` まで入ったまま) を送る。Ruby DSL がこれを使うことはない。
+
+ブロック内で例外が起きると `nys_end_keymap()` を呼ばないまま巻き戻るが、その場合は
 `on_load_setting` が false を返して設定全体が破棄されるので、中途半端なスコープの
 電文が適用されることはない。
 
@@ -754,10 +763,9 @@ end
 key["C-F1"] = "&ExecUserFunc(NotifyTime)"
 ```
 
-#### 方法 B: `@FuncName` プレフィックス (未実装)
+#### 方法 B: `@FuncName` プレフィックス
 
-バインディング層が `nys_reg_keyseq` に渡す前に `@Name` を `&ExecUserFunc(Name)` へ置換する
-糖衣構文。現状は未実装のため、方法 A (`&ExecUserFunc(Name)`) を使うこと。
+`@Name` / `@Name(arg, ...)` を `&ExecUserFunc(Name[, arg, ...])` と同じ関数呼び出しにする糖衣構文。バインディング層での置換ではなく、アクション文字列の構文解析 (`MayuParser`) に実装されているので、`.mayu` でも使える。マニュアルでは方法 A と並べて案内している。
 
 
 ### `exec_keyseq` — キーシーケンス実行 (deffunc ブロック内)
@@ -773,7 +781,7 @@ end
 
 制約:
 - `on_load_setting` 内では `nys_exec_keyseq` が false を返す
-- `&ExecUserFunc` を含む actions は C API レベルでガードされ false を返す (無限ループ防止)
+- `&ExecUserFunc` / `@FuncName` を含む actions は C API レベルでガードされ false を返す (無限ループ防止)。判定は構文解析した結果で行うので、関数名の大文字小文字や、括弧の中の呼び出しも拒否し、引用符の中の `@` は拒否しない
 
 ---
 
@@ -855,7 +863,7 @@ mruby バインディング実装時に追加された C API:
 - `nys_exec_keyseq(actions)` — キーシーケンスを実行 (`on_exec_user_func` 内でのみ有効)
 - `nys_sc_resolve(str)` — キー名 / スキャンコード文字列をスキャンコード WORD に解決 (`sc` の実体)
 - `nys_scancode_map_length()` / `nys_scancode_map_entry(idx, from, to)` — レジストリ Scancode Map の列挙 (`ScancodeMap` の実体)
-- `nys_push_keymap()` / `nys_pop_keymap()` — キーマップのスコープを囲む (ブロック付き `keymap` / `window` の実体)
+- `nys_def_keymap(scope, ...)` / `nys_end_keymap()` — キーマップの宣言と、ブロックの開閉 (`keymap` / `keymap2` / `window` の実体)
 - `nys_add_default_symbol(name)` — Start が運ぶシンボル集合への上乗せ (`-D` の実体。`nys_start()` の前に呼ぶ)
 
 コールバック typedef:

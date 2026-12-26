@@ -10,6 +10,7 @@
 #include "mayurc.h"
 #include "windowstool.h"
 
+#include <algorithm>
 #include <iomanip>
 
 #include <process.h>
@@ -76,14 +77,14 @@ restart:
 					FocusOfThreads::iterator j = m_focusOfThreads.find((*i));
 					if (j != m_focusOfThreads.end()) {
 						FocusOfThread *fot = &((*j).second);
+						LogBlock block(m_log, LogLevel::Debug);
 						Acquire a(&m_log, LogLevel::Debug);
 						m_log << L"RemoveThread" << std::endl;
-						m_log << L"  HWND:     " << std::hex << static_cast<DWORD>(reinterpret_cast<uintptr_t>(fot->m_hwndFocus))
+						m_log << L"HWND:     " << std::hex << static_cast<DWORD>(reinterpret_cast<uintptr_t>(fot->m_hwndFocus))
 						<< std::dec << std::endl;
-						m_log << L"  THREADID: " << fot->m_threadId << std::endl;
-						m_log << L"  CLASS:    " << fot->m_className << std::endl;
-						m_log << L"  TITLE:   \"" << fot->m_titleName << L"\"" << std::endl;
-						m_log << std::endl;
+						m_log << L"THREADID: " << fot->m_threadId << std::endl;
+						m_log << L"CLASS:    " << fot->m_className << std::endl;
+						m_log << L"TITLE:   \"" << fot->m_titleName << L"\"" << std::endl;
 						m_focusOfThreads.erase(j);
 					}
 				}
@@ -95,6 +96,8 @@ restart:
 			if (i != m_focusOfThreads.end()) {
 				m_currentFocusOfThread = &((*i).second);
 				if (!m_currentFocusOfThread->m_isConsole || 2 <= count) {
+					ensureKeymaps(m_currentFocusOfThread,
+								  m_setting.load(std::memory_order_acquire));
 					if (m_currentFocusOfThread->m_keymaps.empty())
 						setCurrentKeymap(NULL);
 					else
@@ -102,18 +105,23 @@ restart:
 					m_hwndFocus = m_currentFocusOfThread->m_hwndFocus;
 					checkShow(m_hwndFocus);
 
+					LogBlock block(m_log, LogLevel::Debug);
 					Acquire a(&m_log, LogLevel::Debug);
 					m_log << L"FocusChanged" << std::endl;
-					m_log << L"  HWND:     "
+					m_log << L"HWND:     "
 					<< std::hex << static_cast<DWORD>(reinterpret_cast<uintptr_t>(m_currentFocusOfThread->m_hwndFocus))
 					<< std::dec << std::endl;
-					m_log << L"  THREADID: "
+					m_log << L"THREADID: "
 					<< m_currentFocusOfThread->m_threadId << std::endl;
-					m_log << L"  CLASS:    "
+					m_log << L"CLASS:    "
 					<< m_currentFocusOfThread->m_className << std::endl;
-					m_log << L"  TITLE:   \""
+					m_log << L"TITLE:   \""
 					<< m_currentFocusOfThread->m_titleName << L"\"" << std::endl;
-					m_log << std::endl;
+					// 0 means the setting has not taken effect on this thread,
+					// which the log used to leave unsaid: nothing here named
+					// the state, only the internal error the next key raised
+					m_log << L"KEYMAPS:  "
+					<< m_currentFocusOfThread->m_keymaps.size() << std::endl;
 					return;
 				}
 			}
@@ -130,12 +138,14 @@ restart:
 				// title is what window matchers see.
 				std::wstring title = escapeControlChars(titleName);
 				setFocus(hwndFore, threadId, className, title.c_str(), true);
+				LogBlock block(m_log, LogLevel::Debug);
 				Acquire a(&m_log, LogLevel::Debug);
+				m_log << L"ConsoleFocus" << std::endl;
 				m_log << L"HWND:     " << std::hex << static_cast<DWORD>(reinterpret_cast<uintptr_t>(hwndFore))
 				<< std::dec << std::endl;
 				m_log << L"THREADID: " << threadId << std::endl;
 				m_log << L"CLASS:    " << className << std::endl;
-				m_log << L"TITLE:   \"" << title << L"\"" << std::endl << std::endl;
+				m_log << L"TITLE:   \"" << title << L"\"" << std::endl;
 				goto restart;
 			}
 		}
@@ -184,7 +194,6 @@ bool Engine::fixModifierKey(ModifiedKey *io_mkey, Keymap::AssignMode *o_am)
 		for (Keymap::ModAssignments::const_iterator
 				j = ma.begin(); j != ma.end(); ++ j)
 			if (io_mkey->m_key == (*j).m_key) { // is io_mkey a modifier ?
-				logNote(LogLevel::Debug, L"Modifier Key");
 				// set dontcare for this modifier
 				io_mkey->m_modifier.dontcare(static_cast<Modifier::Type>(i));
 				*o_am = (*j).m_assignMode;
@@ -196,60 +205,48 @@ bool Engine::fixModifierKey(ModifiedKey *io_mkey, Keymap::AssignMode *o_am)
 }
 
 
-// write 2 spaces per nesting level
-void Engine::logIndent(int i_level)
-{
-	static const wchar_t spaces[] = L"                                ";
-	int n = i_level * 2;
-	if (n < 0)
-		n = 0;
-	if (NUMBER_OF(spaces) - 1 < static_cast<size_t>(n))
-		n = NUMBER_OF(spaces) - 1;
-	m_log.write(spaces, n);
-}
-
-
-// write "{indent}{mark}{note}{scan codes}  {key}"
+// write "{mark} {key} ({scan codes}) {note}", or "{mark} {scan codes}" for a
+// key that matches no physical key
 //
-// Everything is padded with spaces rather than tabs: the log control's tab
-// stops depend on the font the user picked, so tabs put the columns in a
-// different place for everyone.
+// The name comes first because a run of OUT lines is read by name, and that
+// way the names start in one column with no padding to keep them there.
 void Engine::writeKeyLine(const Key *i_key, const ModifiedKey &i_mkey,
 						  const wchar_t *i_mark, const wchar_t *i_note)
 {
-	logIndent(m_logIndent);
-	m_log << i_mark;
-	if (i_note)
-		m_log << i_note;
+	const size_t scanCodes = i_key->getScanCodesSize();
+	const bool hasParens = i_mkey.m_key && 0 < scanCodes;
 
-	// scan codes; the "E0-" / "E1-" slot is blank-filled when absent so that
-	// the hex codes stay in one column
-	for (size_t i = 0; i < i_key->getScanCodesSize(); ++ i) {
+	m_log << i_mark << L" ";
+	if (i_mkey.m_key)
+		m_log << i_mkey;
+	if (hasParens)
+		m_log << L" (";
+	for (size_t i = 0; i < scanCodes; ++ i) {
 		const ScanCode &sc = i_key->getScanCodes()[i];
+		if (0 < i)
+			m_log << L" ";
 		if (sc.m_flags & ScanCode::E0)
 			m_log << L"E0-";
 		else if (sc.m_flags & ScanCode::E1)
 			m_log << L"E1-";
-		else
-			m_log << L"   ";
 		m_log << L"0x" << std::hex << std::setw(2) << std::setfill(L'0')
-		<< static_cast<int>(sc.m_scan) << std::dec << L" ";
+		<< static_cast<int>(sc.m_scan) << std::dec;
 	}
-
-	if (i_mkey.m_key)		// otherwise the key matches no physical key
-		m_log << L" " << i_mkey;
+	if (hasParens)
+		m_log << L")";
+	if (i_note)
+		m_log << L" " << i_note;
 	m_log << std::endl;
 }
 
 
-// write a "*" note line at the current nesting level
+// write a "*" note line
 void Engine::logNote(LogLevel i_level, const wchar_t *i_text)
 {
 	if (!m_log.wouldLog(i_level))
 		return;
 	Acquire a(&m_log, i_level);
-	logIndent(m_logIndent);
-	m_log << L"*   " << i_text << std::endl;
+	m_log << L"* " << i_text << std::endl;
 }
 
 
@@ -267,30 +264,36 @@ void Engine::outputToLog(const Key *i_key, const ModifiedKey &i_mkey,
 }
 
 
-// output a physical key event; opens a new block in the log
+// output a physical key event, and open its block in the log
 void Engine::outputInputToLog(const Key *i_key, const ModifiedKey &i_mkey,
-							  LogLevel i_level)
+							  LogLevel i_level, bool i_isModifier)
 {
-	m_logIndent = 0;
+	m_inputLogBlock.open(i_level);
 	if (m_log.wouldLog(i_level)) {
 		Acquire a(&m_log, i_level);
-		m_log << std::endl;	// blank line between one keystroke and the next
-		writeKeyLine(i_key, i_mkey, L"IN ", NULL);
+		writeKeyLine(i_key, i_mkey, L"IN", NULL);
 	}
-	m_logIndent = 1;
+	// said here rather than where it is found out, which is before the
+	// block opens: it is about this key event
+	if (i_isModifier)
+		logNote(LogLevel::Debug, L"Modifier Key");
 }
 
 
 // describe bindings
 void Engine::describeBindings()
 {
+	LogBlock block(m_log, LogLevel::Info);
 	Acquire a(&m_log, LogLevel::Info);
+	// asked for: shown in full every time, or a second one would only
+	// move a count at the end of the first
+	m_log.passThrough();
+	m_log << L"DescribeBindings" << std::endl;
 
 	Keymap::DescribeParam dp;
 	for (KeymapPtrList::iterator i = m_currentFocusOfThread->m_keymaps.begin();
 			i != m_currentFocusOfThread->m_keymaps.end(); ++ i)
 		(*i)->describe(m_log, &dp);
-	m_log << std::endl;
 }
 
 
@@ -344,26 +347,85 @@ Modifier Engine::getCurrentModifiers(Key *i_key, bool i_isPressed)
 }
 
 
-/** Does this key stand for a mouse button ?
+/** The mouse button an E1 scan code stands for.
 
-    mouseDetour() maps the buttons to E1 scan codes 1, 2, 3, 6 and 7; the wheel
-    (4, 5, 8, 9) and the drag pseudo key (0) are not buttons and have no
-    release worth delivering.
+    mouseDetour() maps the buttons to 1, 2, 3, 6 and 7; the wheel (4, 5, 8, 9)
+    and the drag pseudo key (0) are not buttons.
 */
+static bool toMouseButton(USHORT i_makeCode, MouseButton *o_button)
+{
+	switch (i_makeCode) {
+	case 1:
+		*o_button = MouseButton::Left;
+		return true;
+	case 2:
+		*o_button = MouseButton::Right;
+		return true;
+	case 3:
+		*o_button = MouseButton::Middle;
+		return true;
+	case 6:
+		*o_button = MouseButton::X1;
+		return true;
+	case 7:
+		*o_button = MouseButton::X2;
+		return true;
+	}
+	return false;
+}
+
+
+/// Does this key stand for a mouse button ?  Only those have a release worth
+/// delivering; see toMouseButton() for what else the mouse sends.
 static bool isMouseButtonKey(const Key *i_key)
 {
 	if (i_key->getScanCodesSize() != 1)
 		return false;
 	const ScanCode &sc = i_key->getScanCodes()[0];
-	if (!(sc.m_flags & ScanCode::E1))
-		return false;
-	switch (sc.m_scan) {
-	case 1:		// left
-	case 2:		// right
-	case 3:		// middle
-	case 6:		// X1
-	case 7:		// X2
-		return true;
+	MouseButton button;
+	return (sc.m_flags & ScanCode::E1) && toMouseButton(sc.m_scan, &button);
+}
+
+
+/*  Pause sends E1-0x1d 0x45, and that is how the keyboard definitions have it.
+    The keyboard hook reports it as 0x45 alone, which is NumLock, so there it
+    has to be told by the virtual key.  Nor does SendInput() know it by scan
+    codes: E1-0x1d comes out as the left Control and 0x45 as NumLock.  */
+
+///
+static bool isPause(const KEYBOARD_INPUT_DATA &i_kid)
+{
+	return i_kid.Reserved == VK_PAUSE && i_kid.MakeCode == 0x45 &&
+		!(i_kid.Flags & KEYBOARD_INPUT_DATA::E0E1);
+}
+
+
+///
+static bool isPauseKey(const Key *i_key)
+{
+	return i_key->getScanCodesSize() == 2 &&
+		i_key->getScanCodes()[0] == ScanCode(0x1d, ScanCode::E1) &&
+		i_key->getScanCodes()[1] == ScanCode(0x45, 0);
+}
+
+
+/// add the scan codes the keyboard definitions have for a key event
+static void addScanCodes(Key *io_key, const KEYBOARD_INPUT_DATA &i_kid)
+{
+	if (isPause(i_kid))
+		io_key->addScanCode(ScanCode(0x1d, i_kid.Flags | ScanCode::E1));
+	io_key->addScanCode(ScanCode(i_kid.MakeCode, i_kid.Flags));
+}
+
+
+/// Is this one of the modifier keys of Windows, as defmod lists them ?
+static bool isBasicModifierKey(Keyboard *i_keyboard, const Key *i_key)
+{
+	for (int i = Modifier::Type_begin; i < Modifier::Type_BASIC; ++ i) {
+		const Keyboard::Mods &mods =
+			i_keyboard->getModifiers(static_cast<Modifier::Type>(i));
+		if (std::find(mods.begin(), mods.end(), i_key) != mods.end())
+			return true;
 	}
 	return false;
 }
@@ -405,7 +467,7 @@ void Engine::generateKeyEvent(Key *i_key, bool i_doPress, bool i_isByAssign)
 		// reached the application without passing through here at all - log
 		// mode injects mouse events raw, and the hook hands them straight back
 		// to the system while nothing this process injects would be delivered
-		// (see isInjectionBlocked()).  Either state can end between a press and
+		// (see mouseDetour()).  Either state can end between a press and
 		// its release, leaving only the release to us.  Dropping the release
 		// then leaves the application holding the button down, which turns a
 		// click on a title bar into a drag that never ends.  A duplicate
@@ -414,14 +476,25 @@ void Engine::generateKeyEvent(Key *i_key, bool i_doPress, bool i_isByAssign)
 					 isMouseButtonKey(i_key);
 
 		if (doGenerate) {
+			// Only modifiers are worth the check: a stuck one changes every
+			// key after it, and their virtual keys do not depend on the
+			// keyboard layout, so the answer is about the right key.
+			const bool doesConfirm = !i_doPress && !isAlreadyReleased &&
+									 isBasicModifierKey(&s->m_keyboard, i_key);
 			KEYBOARD_INPUT_DATA kid = { 0, 0, 0, 0, 0 };
 			const ScanCode *sc = i_key->getScanCodes();
-			for (size_t i = 0; i < i_key->getScanCodesSize(); ++ i) {
+			if (isPauseKey(i_key))
+				m_osInput.sendVirtualKey(VK_PAUSE, false, i_doPress);
+			else for (size_t i = 0; i < i_key->getScanCodesSize(); ++ i) {
+				if (doesConfirm) {
+					injectRelease(sc[i]);
+					continue;
+				}
 				kid.MakeCode = sc[i].m_scan;
 				kid.Flags = sc[i].m_flags;
 				if (!i_doPress)
 					kid.Flags |= KEYBOARD_INPUT_DATA::BREAK;
-				injectInput(&kid, NULL);
+				injectInput(&kid);
 			}
 
 			m_lastGeneratedKey = i_doPress ? i_key : NULL;
@@ -430,10 +503,10 @@ void Engine::generateKeyEvent(Key *i_key, bool i_doPress, bool i_isByAssign)
 
 	// the "Gen Modifiers" header is written here rather than by
 	// generateModifierEvents(), so that an empty block prints nothing at all
-	if (m_isGeneratingModifiers && !m_modifierHeaderWritten) {
+	if (m_isGeneratingModifiers && !m_modifierHeaderWritten &&
+			m_log.beginBlock(LogLevel::Debug)) {
 		m_modifierHeaderWritten = true;
 		logNote(LogLevel::Debug, L"Gen Modifiers");
-		++ m_logIndent;
 	}
 
 	ModifiedKey mkey(i_key);
@@ -441,8 +514,8 @@ void Engine::generateKeyEvent(Key *i_key, bool i_doPress, bool i_isByAssign)
 	mkey.m_modifier.on(Modifier::Type_Down, i_doPress);
 	outputToLog(i_key, mkey, LogLevel::Debug, L"OUT",
 				isAlreadyReleased
-				? (doGenerate ? L"(already released, sent anyway) "
-				   : L"(already released) ")
+				? (doGenerate ? L"(already released, sent anyway)"
+				   : L"(already released)")
 				: NULL);
 }
 
@@ -457,8 +530,7 @@ void Engine::generateEvents(Current i_c, const Keymap *i_keymap, Key *i_event)
 				i_c.m_keymap->searchAssignment(i_c.m_mkey)) {
 		if (m_log.wouldLog(LogLevel::Debug)) {
 			Acquire a(&m_log, LogLevel::Debug);
-			logIndent(m_logIndent);
-			m_log << L"*   event " << i_event->getName() << std::endl;
+			m_log << L"* event " << i_event->getName() << std::endl;
 		}
 		generateKeySeqEvents(i_c, keyAssign->m_keySeq, Part_all);
 	}
@@ -469,7 +541,7 @@ void Engine::generateEvents(Current i_c, const Keymap *i_keymap, Key *i_event)
 void Engine::generateModifierEvents(const Modifier &i_mod)
 {
 	auto s = m_setting.load(std::memory_order_relaxed);
-	// The header and the indent are produced by generateKeyEvent(), the first
+	// The header and its block are opened by generateKeyEvent(), the first
 	// time it actually generates something.  Most blocks generate nothing.
 	bool wasGenerating = m_isGeneratingModifiers;
 	bool hadHeader = m_modifierHeaderWritten;
@@ -518,8 +590,20 @@ void Engine::generateModifierEvents(const Modifier &i_mod)
 							mods2 = &s->m_keyboard.getModifiers(
 									   Modifier::Type_Control);
 						if (0 < mods2->size()) {
-							generateKeyEvent(mods2->front(), true, false);
-							generateKeyEvent(mods2->front(), false, false);
+							// One that is in use already has been seen to
+							// above and must not go up.  Pressing it once more
+							// is just as good: all it takes is a key event.
+							Keyboard::Mods::iterator inUse = std::find_if(
+								mods2->begin(), mods2->end(),
+								[](const Key *i_key) {
+									return i_key->m_isPressedOnWin32;
+								});
+							if (inUse != mods2->end()) {
+								generateKeyEvent(*inUse, true, false);
+							} else {
+								generateKeyEvent(mods2->front(), true, false);
+								generateKeyEvent(mods2->front(), false, false);
+							}
 						}
 						break;
 					}
@@ -533,7 +617,7 @@ void Engine::generateModifierEvents(const Modifier &i_mod)
 	}
 
 	if (m_modifierHeaderWritten)
-		-- m_logIndent;
+		m_log.endBlock();
 	m_isGeneratingModifiers = wasGenerating;
 	m_modifierHeaderWritten = hadHeader;
 }
@@ -589,28 +673,24 @@ void Engine::generateActionEvents(const Current &i_c, const Action *i_a,
 		if (!is_down && !is_up)
 			break;
 
+		// what the function reports, and whatever it sets off, nests under this
+		LogBlock block(m_log, LogLevel::Debug);
 		if (m_log.wouldLog(LogLevel::Debug)) {
 			Acquire a(&m_log, LogLevel::Debug);
-			logIndent(m_logIndent);
-			m_log << L"FN  " << af->m_functionData.get();
+			m_log << L"FN " << af->m_functionData.get() << std::endl;
 		}
 
 		FunctionParam param;
 		param.m_isPressed = i_doPress;
 		param.m_hwnd = m_currentFocusOfThread->m_hwndFocus;
 		param.m_c = i_c;
-		param.m_doesNeedEndl = true;
 		param.m_af = af;
+		param.m_logBlock = &block;
 
 		param.m_c.m_mkey.m_modifier.on(Modifier::Type_Up, !i_doPress);
 		param.m_c.m_mkey.m_modifier.on(Modifier::Type_Down, i_doPress);
 
 		af->m_functionData->exec(this, &param);
-
-		if (param.m_doesNeedEndl) {
-			Acquire a(&m_log, LogLevel::Debug);
-			m_log << std::endl;
-		}
 		break;
 	}
 	}
@@ -653,7 +733,7 @@ void Engine::generateKeyboardEvents(const Current &i_c)
 	if (++ m_generateKeyboardEventsRecursionGuard ==
 			MAX_GENERATE_KEYBOARD_EVENTS_RECURSION_COUNT) {
 		Acquire a(&m_log, LogLevel::Error);
-		m_log << L"too deep keymap recursion.  there may be a loop."
+		m_log << L"too deep keymap recursion. there may be a loop."
 		<< std::endl;
 		-- m_generateKeyboardEventsRecursionGuard;
 		return;
@@ -717,7 +797,7 @@ void Engine::beginGeneratingKeyboardEvents(
 		}
 
 		logNote(LogLevel::Debug, L"substitute");
-		outputToLog(mkey.m_key, cnew.m_mkey, LogLevel::Debug, L"IN ");
+		outputToLog(mkey.m_key, cnew.m_mkey, LogLevel::Debug, L"IN");
 	}
 
 	// for prefix key
@@ -753,163 +833,45 @@ void Engine::beginGeneratingKeyboardEvents(
 }
 
 
-/** Convert a screen point for MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK.
-
-    The normalized range covers the whole virtual desktop, so the conversion has
-    to start from its origin: that is negative whenever a secondary monitor sits
-    left of or above the primary one, and leaving it out sent the cursor to the
-    wrong place on such an arrangement.  The range is also inclusive at both
-    ends, hence the division by one less than the extent.
-*/
-static void toVirtualDesktopAbsolute(POINT i_pt, LONG *o_dx, LONG *o_dy)
+// hand an input event to the OS
+void Engine::injectInput(const KEYBOARD_INPUT_DATA *i_kid)
 {
-	int width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-	int height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-	*o_dx = (1 < width)
-			? MulDiv(i_pt.x - GetSystemMetrics(SM_XVIRTUALSCREEN),
-					 65535, width - 1)
-			: 0;
-	*o_dy = (1 < height)
-			? MulDiv(i_pt.y - GetSystemMetrics(SM_YVIRTUALSCREEN),
-					 65535, height - 1)
-			: 0;
-}
+	const bool doPress = !(i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK);
 
-
-unsigned int Engine::injectInput(const KEYBOARD_INPUT_DATA *i_kid, const KBDLLHOOKSTRUCT *i_kidRaw)
-{
-	if (i_kid->Flags & KEYBOARD_INPUT_DATA::E1) {
-		INPUT kid[2];
-		int count = 1;
-
-		kid[0].type = INPUT_MOUSE;
-		kid[0].mi.dx = 0;
-		kid[0].mi.dy = 0;
-		kid[0].mi.time = 0;
-		kid[0].mi.mouseData = 0;
-		kid[0].mi.dwExtraInfo = 0;
-		switch (i_kid->MakeCode) {
-		case 1:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				kid[0].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-			} else {
-				kid[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-			}
-			break;
-		case 2:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				kid[0].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
-			} else {
-				kid[0].mi.dwFlags = MOUSEEVENTF_RIGHTDOWN;
-			}
-			break;
-		case 3:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				kid[0].mi.dwFlags = MOUSEEVENTF_MIDDLEUP;
-			} else {
-				kid[0].mi.dwFlags = MOUSEEVENTF_MIDDLEDOWN;
-			}
-			break;
-		case 4:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				return 1;
-			} else {
-				kid[0].mi.mouseData = WHEEL_DELTA;
-				kid[0].mi.dwFlags = MOUSEEVENTF_WHEEL;
-			}
-			break;
-		case 5:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				return 1;
-			} else {
-				kid[0].mi.mouseData = static_cast<DWORD>(- WHEEL_DELTA);
-				kid[0].mi.dwFlags = MOUSEEVENTF_WHEEL;
-			}
-			break;
-		case 6:
-			kid[0].mi.mouseData = XBUTTON1;
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				kid[0].mi.dwFlags = MOUSEEVENTF_XUP;
-			} else {
-				kid[0].mi.dwFlags = MOUSEEVENTF_XDOWN;
-			}
-			break;
-		case 7:
-			kid[0].mi.mouseData = XBUTTON2;
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				kid[0].mi.dwFlags = MOUSEEVENTF_XUP;
-			} else {
-				kid[0].mi.dwFlags = MOUSEEVENTF_XDOWN;
-			}
-			break;
-		case 8:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				return 1;
-			} else {
-				kid[0].mi.mouseData = WHEEL_DELTA;
-				kid[0].mi.dwFlags = MOUSEEVENTF_HWHEEL;
-			}
-			break;
-		case 9:
-			if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-				return 1;
-			} else {
-				kid[0].mi.mouseData = static_cast<DWORD>(- WHEEL_DELTA);
-				kid[0].mi.dwFlags = MOUSEEVENTF_HWHEEL;
-			}
-			break;
-		default:
-			return 1;
-			break;
-		}
-		if (!(i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) &&
-			i_kid->MakeCode != 4 && i_kid->MakeCode != 5 &&
-			i_kid->MakeCode != 8 && i_kid->MakeCode != 9) {
-			HWND hwnd;
-			POINT pt;
-
-			if (GetCursorPos(&pt) && (hwnd = WindowFromPoint(pt))) {
-				wchar_t className[GANA_MAX_ATOM_LENGTH];
-				if (GetClassName(hwnd, className, NUMBER_OF(className))) {
-					if (_wcsicmp(className, L"ConsoleWindowClass") == 0) {
-						SetForegroundWindow(hwnd);
-					}
-				}
-			}
-			if (m_dragging) {
-				toVirtualDesktopAbsolute(m_msllHookCurrent.pt,
-										 &kid[0].mi.dx, &kid[0].mi.dy);
-				kid[0].mi.dwFlags |= MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-
-				kid[1].type = INPUT_MOUSE;
-				toVirtualDesktopAbsolute(pt, &kid[1].mi.dx, &kid[1].mi.dy);
-				kid[1].mi.time = 0;
-				kid[1].mi.mouseData = 0;
-				kid[1].mi.dwExtraInfo = 0;
-				kid[1].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-
-				count = 2;
-			}
-		}
-		SendInput(count, &kid[0], sizeof(kid[0]));
-	} else {
-		INPUT kid;
-
-		kid.type = INPUT_KEYBOARD;
-		kid.ki.wVk = 0;
-		kid.ki.wScan = i_kid->MakeCode;
-		kid.ki.dwFlags = KEYEVENTF_SCANCODE;
-		kid.ki.time = i_kidRaw ? i_kidRaw->time : 0;
-		kid.ki.dwExtraInfo = i_kidRaw ? i_kidRaw->dwExtraInfo : 0;
-		if (i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK) {
-			kid.ki.dwFlags |= KEYEVENTF_KEYUP;
-		}
-		if (i_kid->Flags & KEYBOARD_INPUT_DATA::E0) {
-			kid.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
-		}
-		SendInput(1, &kid, sizeof(kid));
+	if (isPause(*i_kid)) {
+		m_osInput.sendVirtualKey(VK_PAUSE, false, doPress);
+		return;
 	}
-	return 1;
+	if (!(i_kid->Flags & KEYBOARD_INPUT_DATA::E1)) {
+		m_osInput.sendKey(ScanCode(i_kid->MakeCode, i_kid->Flags), doPress);
+		return;
+	}
+
+	MouseButton button;
+	if (toMouseButton(i_kid->MakeCode, &button)) {
+		m_osInput.sendButton(button, doPress, (doPress && m_dragging)
+							 ? &m_msllHookCurrent.pt : NULL);
+		return;
+	}
+
+	// the wheel turns on the press; its release, like the drag pseudo key,
+	// means nothing to the OS
+	if (!doPress)
+		return;
+	switch (i_kid->MakeCode) {
+	case 4:
+		m_osInput.sendWheel(WheelAxis::Vertical, OsInput::WHEEL_NOTCH);
+		break;
+	case 5:
+		m_osInput.sendWheel(WheelAxis::Vertical, - OsInput::WHEEL_NOTCH);
+		break;
+	case 8:
+		m_osInput.sendWheel(WheelAxis::Horizontal, OsInput::WHEEL_NOTCH);
+		break;
+	case 9:
+		m_osInput.sendWheel(WheelAxis::Horizontal, - OsInput::WHEEL_NOTCH);
+		break;
+	}
 }
 
 
@@ -923,8 +885,7 @@ unsigned int Engine::injectInput(const KEYBOARD_INPUT_DATA *i_kid, const KBDLLHO
     raw, the release arrives through the normal path, and without this it would
     be dropped as a release of a button this engine never saw pressed.
 */
-unsigned int Engine::injectInputThrough(const KEYBOARD_INPUT_DATA *i_kid,
-										Key *i_key)
+void Engine::injectInputThrough(const KEYBOARD_INPUT_DATA *i_kid, Key *i_key)
 {
 	if (i_key) {
 		bool doPress = !(i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK);
@@ -936,7 +897,7 @@ unsigned int Engine::injectInputThrough(const KEYBOARD_INPUT_DATA *i_kid,
 		}
 		i_key->m_isPressedOnWin32 = doPress;
 	}
-	return injectInput(i_kid, NULL);
+	injectInput(i_kid);
 }
 
 
@@ -959,10 +920,9 @@ void Engine::keyboardResetOnWin32()
 void Engine::resetModifiersIfIdle()
 {
 	if (m_currentKeyPressCount <= 0) {
-		{
+		if (m_log.wouldLog(LogLevel::Debug)) {
 			Acquire a(&m_log, LogLevel::Debug);
-			logIndent(m_logIndent);
-			m_log << L"*   No key is pressed" << std::endl;
+			m_log << L"* No key is pressed" << std::endl;
 		}
 		generateModifierEvents(Modifier());
 		if (0 < m_currentKeyPressCountOnWin32)
@@ -974,57 +934,9 @@ void Engine::resetModifiersIfIdle()
 }
 
 
-// convert a single scan code to a virtual key code for GetAsyncKeyState.
-// returns 0 if the scan code has no reliable VK mapping.
-static USHORT scanCodeToVKey(const ScanCode &i_sc)
-{
-	if (i_sc.m_flags & ScanCode::E1) {
-		// mouse buttons, as numbered by mouseDetour().  The wheel (4, 5, 8, 9)
-		// and the drag pseudo key (0) hold nothing to verify.
-		switch (i_sc.m_scan) {
-		case 1:
-		case 2:
-			// With the buttons swapped, the hook, SendInput() and
-			// GetAsyncKeyState() do not agree on which virtual key stands for
-			// which button.  Guessing wrong would release a button that is
-			// really held, so leave these two unverified in that case.
-			if (GetSystemMetrics(SM_SWAPBUTTON))
-				return 0;
-			return (i_sc.m_scan == 1) ? VK_LBUTTON : VK_RBUTTON;
-		case 3:
-			return VK_MBUTTON;
-		case 6:
-			return VK_XBUTTON1;
-		case 7:
-			return VK_XBUTTON2;
-		}
-		return 0;
-	}
-	bool isE0 = !!(i_sc.m_flags & ScanCode::E0);
-	// fixed table for modifier keys; MAPVK_VSC_TO_VK_EX support for
-	// E0-prefixed scan codes varies between Windows versions
-	switch (i_sc.m_scan) {
-	case 0x2a:
-		return isE0 ? 0 : VK_LSHIFT;	// E0 0x2a is a fake shift prefix
-	case 0x36:
-		return isE0 ? 0 : VK_RSHIFT;
-	case 0x1d:
-		return isE0 ? VK_RCONTROL : VK_LCONTROL;
-	case 0x38:
-		return isE0 ? VK_RMENU : VK_LMENU;
-	case 0x5b:
-		return isE0 ? VK_LWIN : 0;
-	case 0x5c:
-		return isE0 ? VK_RWIN : 0;
-	}
-	UINT scan = i_sc.m_scan | (isE0 ? 0xe000 : 0);
-	return static_cast<USHORT>(MapVirtualKey(scan, MAPVK_VSC_TO_VK_EX));
-}
-
-
 // drop pressed-key marks that no longer match the OS key state.
 // The low-level hook consumes physical events and re-injects them, so
-// GetAsyncKeyState() mirrors what this engine has output: a key marked
+// the key state of the OS mirrors what this engine has output: a key marked
 // m_isPressedOnWin32 but reported up by the OS means its release
 // bypassed the hook (secure desktop, elevated foreground window).
 // Keys the engine did not echo (true modifiers, substituted keys) are
@@ -1039,22 +951,35 @@ void Engine::resyncKeyStates(bool i_force)
 	if (m_currentKeyPressCount <= 0 && !i_force)
 		return;
 
+	// A block of its own, and only when there is something to say: this runs
+	// on every key event, and before the key's own block can be opened - the
+	// modifiers its IN line shows depend on what is dropped here.
+	LogBlock block(m_log);
 	bool dropped = false;
 	for (Keyboard::KeyIterator i = s->m_keyboard.getKeyIterator(); *i; ++ i) {
 		Key *key = *i;
 		if (!key->m_isPressed)
 			continue;
-		USHORT vkey = 0;
-		if (key->m_isPressedOnWin32 && key->getScanCodesSize() == 1)
-			vkey = scanCodeToVKey(key->getScanCodes()[0]);
-		bool stale = vkey
-					 ? !(GetAsyncKeyState(vkey) & 0x8000)
-					 : i_force;
+		OsInput::KeyState state = OsInput::KeyState::Unknown;
+		if (key->m_isPressedOnWin32 && key->getScanCodesSize() == 1) {
+			const ScanCode &sc = key->getScanCodes()[0];
+			MouseButton button;
+			if (!(sc.m_flags & ScanCode::E1))
+				state = m_osInput.keyState(sc, key->m_vkey);
+			else if (toMouseButton(sc.m_scan, &button))
+				state = m_osInput.buttonState(button);
+		}
+		bool stale = (state == OsInput::KeyState::Unknown)
+					 ? i_force
+					 : (state == OsInput::KeyState::Up);
 		if (stale) {
-			{
+			if (m_log.wouldLog(LogLevel::Debug)) {
+				if (!dropped)
+					block.open(LogLevel::Debug);
 				Acquire a(&m_log, LogLevel::Debug);
-				logIndent(m_logIndent);
-				m_log << L"*   resync: drop stale key " << *key << std::endl;
+				if (!dropped)
+					m_log << L"resync" << std::endl;
+				m_log << L"* drop stale key " << *key << std::endl;
 			}
 			key->m_isPressed = false;
 			-- m_currentKeyPressCount;
@@ -1063,6 +988,156 @@ void Engine::resyncKeyStates(bool i_force)
 	}
 	if (dropped)
 		resetModifiersIfIdle();
+}
+
+
+// let go of every key and forget what was pressed
+void Engine::releaseAllKeys()
+{
+	Lock lock(this);
+	auto s = m_setting.load(std::memory_order_acquire);
+	if (!s)
+		return;
+
+	LogBlock block(m_log);
+	bool isFirst = true;
+	for (Keyboard::KeyIterator i = s->m_keyboard.getKeyIterator(); *i; ++ i) {
+		Key *key = *i;
+		if (!key->m_isPressed && !key->m_isPressedOnWin32)
+			continue;
+		if (isFirst && m_log.wouldLog(LogLevel::Debug)) {
+			block.open(LogLevel::Debug);
+			logNote(LogLevel::Debug, L"disabled, all keys released");
+		}
+		isFirst = false;
+
+		// A key that is held down and stands for itself is left to its own
+		// release, which goes straight to the OS from here on.
+		if (key->m_isPressedOnWin32 && !key->m_isPressed)
+			generateKeyEvent(key, false, true);
+		key->m_isPressed = false;
+		key->m_isPressedOnWin32 = false;
+		key->m_isPressedByAssign = false;
+	}
+	m_currentKeyPressCount = 0;
+	m_currentKeyPressCountOnWin32 = 0;
+	m_oneShotKey.m_key = NULL;
+	m_lastGeneratedKey = NULL;
+	updateLastPressedKey(NULL);
+}
+
+
+// do what other threads have asked for
+void Engine::handleRequests()
+{
+	if (m_releaseAllRequested.exchange(false))
+		releaseAllKeys();
+	if (m_resyncForceRequested.exchange(false))
+		resyncKeyStates(true);
+}
+
+
+// does this engine itself hold the key down on Win32 ?
+bool Engine::isHeldOnWin32(const ScanCode &i_scanCode) const
+{
+	const ScanCode sc = OsInput::normalize(i_scanCode);
+	auto s = m_setting.load(std::memory_order_relaxed);
+	for (Keyboard::KeyIterator i = s->m_keyboard.getKeyIterator(); *i; ++ i) {
+		const Key *key = *i;
+		if (!key->m_isPressedOnWin32)
+			continue;
+		for (size_t j = 0; j < key->getScanCodesSize(); ++ j)
+			if (OsInput::normalize(key->getScanCodes()[j]) == sc)
+				return true;
+	}
+	return false;
+}
+
+
+// release a key, and remember it unless the OS is seen to follow
+void Engine::injectRelease(const ScanCode &i_scanCode)
+{
+	KEYBOARD_INPUT_DATA kid = { 0, i_scanCode.m_scan, 0, 0, 0 };
+	kid.Flags = (i_scanCode.m_flags & ScanCode::E0E1) |
+				KEYBOARD_INPUT_DATA::BREAK;
+
+	// Being up afterwards is not enough.  Away from its own desktop this
+	// process is told that nothing is down, which is just when the release
+	// gets lost.  Only a key seen to go from down to up is known to be up.
+	const bool wasDown =
+		m_osInput.keyState(i_scanCode) == OsInput::KeyState::Down;
+	injectInput(&kid);
+	if (wasDown && m_osInput.keyState(i_scanCode) == OsInput::KeyState::Up)
+		return;
+
+	if (std::find(m_unconfirmedReleases.begin(), m_unconfirmedReleases.end(),
+				  i_scanCode) == m_unconfirmedReleases.end())
+		m_unconfirmedReleases.push_back(i_scanCode);
+}
+
+
+// release a key the OS holds down although this engine does not
+void Engine::releaseStuckKey(const ScanCode &i_scanCode, const wchar_t *i_note)
+{
+	auto s = m_setting.load(std::memory_order_relaxed);
+	Key scanCode;
+	scanCode.addScanCode(ScanCode(i_scanCode.m_scan,
+								  i_scanCode.m_flags & ScanCode::E0E1));
+	ModifiedKey mkey(s->m_keyboard.searchKey(scanCode));
+	mkey.m_modifier.on(Modifier::Type_Up);
+	mkey.m_modifier.off(Modifier::Type_Down);
+
+	// At Info: it is rare, and whoever looks for the cause of a stuck key
+	// will not have turned on the details beforehand.
+	LogBlock block(m_log, LogLevel::Info);
+	logNote(LogLevel::Info, L"resync");
+
+	// The release of an Alt or a Windows key opens a menu when nothing else
+	// was pressed along with it, so press something: a Control, or a Shift if
+	// a Control is in use.  Not the other way round, because Alt and Shift
+	// together switch the input language.
+	auto isOneOf = [&](Modifier::Type i_type) {
+		const Keyboard::Mods &mods = s->m_keyboard.getModifiers(i_type);
+		return mkey.m_key &&
+			std::find(mods.begin(), mods.end(), mkey.m_key) != mods.end();
+	};
+	if (isOneOf(Modifier::Type_Alt) || isOneOf(Modifier::Type_Windows)) {
+		for (Modifier::Type type : { Modifier::Type_Control,
+									 Modifier::Type_Shift }) {
+			const Keyboard::Mods &mods = s->m_keyboard.getModifiers(type);
+			if (mods.empty() ||
+					std::any_of(mods.begin(), mods.end(), [](const Key *i_key) {
+						return i_key->m_isPressedOnWin32;
+					}))
+				continue;
+			generateKeyEvent(mods.front(), true, false);
+			generateKeyEvent(mods.front(), false, false);
+			break;
+		}
+	}
+
+	injectRelease(i_scanCode);
+	outputToLog(&scanCode, mkey, LogLevel::Info, L"OUT", i_note);
+}
+
+
+// send the releases again that the OS did not follow
+void Engine::resendLostReleases(const ScanCode &i_scanCode, bool i_isPressed)
+{
+	if (m_unconfirmedReleases.empty())
+		return;
+
+	// those that get lost once more are put back by releaseStuckKey()
+	std::vector<ScanCode> releases;
+	releases.swap(m_unconfirmedReleases);
+	for (const ScanCode &sc : releases) {
+		if (i_isPressed &&
+				OsInput::normalize(sc) == OsInput::normalize(i_scanCode))
+			continue;
+		if (m_osInput.keyState(sc) == OsInput::KeyState::Down &&
+				!isHeldOnWin32(sc))
+			releaseStuckKey(sc, L"(still down, released again)");
+	}
 }
 
 
@@ -1097,6 +1172,40 @@ Engine::WaitResult Engine::waitWhileUnlocked(HANDLE i_event, DWORD i_timeout)
 }
 
 
+// write how long a wait took; see the header
+void Engine::logWait(LogLevel i_level, const wchar_t *i_what,
+					 const FILETIME &i_start)
+{
+	if (!m_log.wouldLog(i_level))
+		return;
+	FILETIME now;
+	GetSystemTimePreciseAsFileTime(&now);
+	auto ticks = [](const FILETIME &i_ft) {
+		return (static_cast<unsigned long long>(i_ft.dwHighDateTime) << 32) |
+			i_ft.dwLowDateTime;
+	};
+	// in 100 ns units; a clock set back during the wait counts as no time
+	const unsigned long long elapsed = (ticks(i_start) < ticks(now))
+		? (ticks(now) - ticks(i_start)) / 10000 : 0;
+
+	// local time, as the prefix of every log line shows it
+	FILETIME local;
+	SYSTEMTIME st = {};
+	if (!FileTimeToLocalFileTime(&i_start, &local) ||
+			!FileTimeToSystemTime(&local, &st))
+		st = SYSTEMTIME();
+
+	wchar_t text[128];
+	std::swprintf(text, NUMBER_OF(text),
+				  L"%lswaited %llu ms, started %02u:%02u:%02u.%03u", i_what,
+				  elapsed, static_cast<unsigned>(st.wHour),
+				  static_cast<unsigned>(st.wMinute),
+				  static_cast<unsigned>(st.wSecond),
+				  static_cast<unsigned>(st.wMilliseconds));
+	logNote(i_level, text);
+}
+
+
 unsigned int WINAPI Engine::keyboardDetour(Engine *i_this, WPARAM i_wParam, LPARAM i_lParam)
 {
 	return i_this->keyboardDetour(reinterpret_cast<KBDLLHOOKSTRUCT*>(i_lParam));
@@ -1123,10 +1232,30 @@ unsigned int Engine::keyboardDetour(KBDLLHOOKSTRUCT *i_kid)
 		if (i_kid->flags & LLKHF_UP) {
 			kid.Flags |= KEYBOARD_INPUT_DATA::BREAK;
 		}
-		if (i_kid->flags & LLKHF_EXTENDED) {
+		// NumLock comes as extended (E0-0x45), but that is only how this hook
+		// puts it.  The key sends 0x45, the keyboard definitions say 0x45, and
+		// SendInput() does not know E0-0x45 for a key at all.
+		const bool isNumLock =
+			i_kid->vkCode == VK_NUMLOCK && i_kid->scanCode == 0x45;
+		// Pause sends two codes, and this hook is called at the first one.  A
+		// key that is injected before the second one makes Windows forget the
+		// first, and the second is then a NumLock nobody pressed.
+		const bool isRelease = !!(i_kid->flags & LLKHF_UP);
+		if (i_kid->vkCode == VK_PAUSE) {
+			m_pauseEvent = { true, isRelease, i_kid->time };
+		} else if (isNumLock) {
+			const bool isRestOfPause = m_pauseEvent.m_isPending &&
+				m_pauseEvent.m_isRelease == isRelease &&
+				i_kid->time - m_pauseEvent.m_time < 50;
+			m_pauseEvent.m_isPending = false;
+			if (isRestOfPause)
+				return 1;
+		}
+		if ((i_kid->flags & LLKHF_EXTENDED) && !isNumLock) {
 			kid.Flags |= KEYBOARD_INPUT_DATA::E0;
 		}
-		kid.Reserved = 0;
+		// the OS keeps the state of this key under the virtual key
+		kid.Reserved = static_cast<USHORT>(i_kid->vkCode);
 		kid.ExtraInformation = 0;
 
 		// An NLS key delivers a make but never a break: the keyboard layout
@@ -1157,92 +1286,6 @@ unsigned int Engine::keyboardDetour(KBDLLHOOKSTRUCT *i_kid)
 static inline unsigned buttonBit(USHORT i_makeCode)
 {
 	return 1u << i_makeCode;
-}
-
-
-/// integrity level of a token, as the RID of its mandatory label
-static bool tokenIntegrityLevel(HANDLE i_token, DWORD *o_level)
-{
-	BYTE buf[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
-	DWORD size = 0;
-	if (!GetTokenInformation(i_token, TokenIntegrityLevel, buf, sizeof(buf),
-							 &size))
-		return false;
-	TOKEN_MANDATORY_LABEL *label =
-		reinterpret_cast<TOKEN_MANDATORY_LABEL *>(buf);
-	UCHAR *count = GetSidSubAuthorityCount(label->Label.Sid);
-	if (!count || !*count)
-		return false;
-	*o_level = *GetSidSubAuthority(label->Label.Sid, *count - 1);
-	return true;
-}
-
-
-/// integrity level of this process; queried once
-static DWORD ownIntegrityLevel()
-{
-	static const DWORD level = [] {
-		DWORD l = SECURITY_MANDATORY_MEDIUM_RID;
-		HANDLE token = NULL;
-		if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-			tokenIntegrityLevel(token, &l);
-			CloseHandle(token);
-		}
-		return l;
-	}();
-	return level;
-}
-
-
-/** Can this process inject input into that one ?
-
-    UIPI allows injection only into processes at this one's integrity level or
-    below.  A process whose token cannot even be opened is taken to be out of
-    reach: answering "no" costs a remap that does not happen, answering "yes"
-    wrongly costs the event itself.
-*/
-static bool canInjectInto(DWORD i_pid)
-{
-	HANDLE process =
-		OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, i_pid);
-	if (!process)
-		return false;
-	HANDLE token = NULL;
-	DWORD level = 0;
-	bool ok = !!OpenProcessToken(process, TOKEN_QUERY, &token);
-	if (ok) {
-		ok = tokenIntegrityLevel(token, &level);
-		CloseHandle(token);
-	}
-	CloseHandle(process);
-	return ok && level <= ownIntegrityLevel();
-}
-
-
-/** Would UIPI drop the input this engine injects ?
-
-    SendInput() from this process is discarded while the foreground window
-    belongs to a process at a higher integrity level, and it is discarded
-    whole: the window the click is aimed at makes no difference.  The low
-    level mouse hook is still called for clicks aimed at ordinary windows -
-    only clicks aimed at the elevated window itself bypass it - so an event
-    swallowed here in that state would simply vanish, and the mouse would stay
-    useless everywhere but inside the elevated window until it is closed.
-
-    The answer is cached against the foreground process, so the token query
-    runs once per foreground process rather than once per click.  Only the
-    mouse hook thread reaches this, hence no locking.
-*/
-bool Engine::isInjectionBlocked()
-{
-	DWORD pid = 0;
-	if (HWND foreground = GetForegroundWindow())
-		GetWindowThreadProcessId(foreground, &pid);
-	if (pid != m_uipiPid) {
-		m_uipiPid = pid;
-		m_uipiBlocked = pid && !canInjectInto(pid);
-	}
-	return m_uipiBlocked;
 }
 
 
@@ -1350,8 +1393,8 @@ unsigned int Engine::mouseDetour(WPARAM i_message, MSLLHOOKSTRUCT *i_mid)
 			case MouseHookType_Wheel:
 				// For this type, g_hookData->m_mouseHookParam means
 				// translate rate mouse move to wheel.
-				mouse_event(MOUSEEVENTF_WHEEL, 0, 0,
-							g_hookData->m_mouseHookParam * dy, 0);
+				m_osInput.sendWheel(WheelAxis::Vertical,
+									g_hookData->m_mouseHookParam * dy);
 				return 1;
 				break;
 			case MouseHookType_WindowMove: {
@@ -1408,11 +1451,14 @@ unsigned int Engine::mouseDetour(WPARAM i_message, MSLLHOOKSTRUCT *i_mid)
 		// when the log is busiest.
 
 		// Hand the event back to the system rather than swallow one this
-		// engine cannot re-inject; see isInjectionBlocked().  The mouse
-		// features are inactive while an elevated window is in the
-		// foreground, which is the limitation the manual already describes,
-		// instead of the mouse going dead.
-		if (isInjectionBlocked())
+		// engine cannot re-inject.  While an elevated window is in the
+		// foreground this hook is still called for clicks aimed at ordinary
+		// windows - only those aimed at the elevated window itself bypass it -
+		// so an event swallowed here would simply vanish, and the mouse would
+		// stay useless everywhere but inside that window until it is closed.
+		// The mouse features are inactive for as long, which is the
+		// limitation the manual already describes.
+		if (m_osInput.isInjectionBlocked())
 			return 0;
 
 		WaitForSingleObject(m_queueMutex, INFINITE);
@@ -1469,12 +1515,25 @@ unsigned int WINAPI Engine::keyboardHandler(void *i_this)
 void Engine::keyboardHandler()
 {
 	// loop
-	Key key;
 	while (1) {
 		InputEvent event;
 
+		// SignalObjectAndWait() releases a single level of m_queueMutex, so
+		// every path has to come back to it holding exactly one: a level left
+		// over would be kept through the wait, and the hooks would stall
+		// behind it until they time out and let keys past this engine.
 		WaitForSingleObject(m_queueMutex, INFINITE);
-		while (SignalObjectAndWait(m_queueMutex, m_readEvent, INFINITE, true) == WAIT_OBJECT_0) {
+		while (1) {
+			// Returns without the mutex: the wait does not take it back.  It
+			// fails only once cleanupAfterStop() has closed the handles under
+			// a thread that did not stop in time, with nothing held and the
+			// hooks long gone.  Running on from there would make up a key
+			// event out of nothing, and read a queue that is gone.
+			if (SignalObjectAndWait(m_queueMutex, m_readEvent, INFINITE, FALSE)
+					!= WAIT_OBJECT_0)
+				return;
+			WaitForSingleObject(m_queueMutex, INFINITE);
+
 			if (m_isStopping) {
 				ReleaseMutex(m_queueMutex);
 				return;
@@ -1485,9 +1544,10 @@ void Engine::keyboardHandler()
 				// would let a request between the check and ResetEvent be
 				// deferred until the next key event
 				ResetEvent(m_readEvent);
-				if (m_resyncForceRequested.exchange(false)) {
+				if (hasRequests()) {
+					// it takes m_mutex, which is never taken under this one
 					ReleaseMutex(m_queueMutex);
-					resyncKeyStates(true);
+					handleRequests();
 					WaitForSingleObject(m_queueMutex, INFINITE);
 				}
 				continue;
@@ -1504,10 +1564,28 @@ void Engine::keyboardHandler()
 		}
 		ReleaseMutex(m_queueMutex);
 
-		// a resync request may be consumed here instead of in the empty
-		// branch above when key events arrive together with the request
-		if (m_resyncForceRequested.exchange(false))
-			resyncKeyStates(true);
+		// a request may be consumed here instead of in the empty branch above
+		// when key events arrive together with the request
+		handleRequests();
+
+		// What is sent for a Pause key would otherwise overtake the second of
+		// its two codes.  VK_PAUSE does no harm there, but a key that Pause
+		// has been assigned to makes the second code a NumLock.  This is to
+		// have it right as a rule; keyboardDetour() sees to the exceptions.
+		// Ahead of the lock, so that nobody has to wait along.
+		if (const KEYBOARD_INPUT_DATA *kid =
+				std::get_if<KEYBOARD_INPUT_DATA>(&event))
+			if (isPause(*kid))
+				m_osInput.waitForRestOfPause();
+
+		// The key event's log block ends with this round, and there are a
+		// good many ways out of it below.
+		struct InputBlockCloser {
+			LogBlock &m_block;
+			~InputBlockCloser() {
+				m_block.close();
+			}
+		} inputBlockCloser = { m_inputLogBlock };
 
 		checkFocusWindow();
 
@@ -1527,198 +1605,258 @@ void Engine::keyboardHandler()
 
 		// Handle AdHocKeySeq via the same entry point as normal keys
 		if (std::holds_alternative<AdHocKeySeq>(event)) {
-			if (s && m_isEnabled) {
-				auto &item = std::get<AdHocKeySeq>(event);
-				if (item && item->keySeq) {
-					if (item->origin != s) {
-						// materialized against a Setting that has been
-						// replaced by a reload; its Key* would dangle
-						Acquire a(&m_log, LogLevel::Debug);
-						m_log << L"*   ad-hoc key sequence discarded "
-						L"(setting reloaded)" << std::endl;
-						continue;
-					}
-					if (!m_currentFocusOfThread) continue;
-					Current i_c = reconstructCurrentFromContext(item->context, s);
-					i_c.m_adhocKeySeq = item->keySeq.get();
-					i_c.m_mkey.m_modifier.on(Modifier::Type_Down);
-					beginGeneratingKeyboardEvents(i_c, false);
-					// modifiers pressed while generating the sequence are
-					// released only by this reset; without it they would
-					// remain pressed on Win32 (stuck modifier)
-					resetModifiersIfIdle();
-				}
+			auto &item = std::get<AdHocKeySeq>(event);
+			const wchar_t *reason = NULL;
+			if (canRunAdHocKeySeq(item, s, &reason)) {
+				Current i_c = reconstructCurrentFromContext(item->context, s);
+				i_c.m_adhocKeySeq = item->keySeq.get();
+				i_c.m_mkey.m_modifier.on(Modifier::Type_Down);
+				beginGeneratingKeyboardEvents(i_c, false);
+				// modifiers pressed while generating the sequence are
+				// released only by this reset; without it they would
+				// remain pressed on Win32 (stuck modifier)
+				resetModifiersIfIdle();
+			} else if (reason && m_log.wouldLog(LogLevel::Debug)) {
+				Acquire a(&m_log, LogLevel::Debug);
+				m_log << L"* " << reason << std::endl;
 			}
 			continue;
 		}
 
-		// KEYBOARD_INPUT_DATA processing
-		KEYBOARD_INPUT_DATA &kid = std::get<KEYBOARD_INPUT_DATA>(event);
-
-		if (!s ||						// m_setting has not been loaded
-				!m_isEnabled) {	// disabled
-			if (m_isLogMode) {
-				Key key2;
-				key2.addScanCode(ScanCode(kid.MakeCode, kid.Flags));
-				outputInputToLog(&key2, ModifiedKey(), LogLevel::Info);
-				if (kid.Flags & KEYBOARD_INPUT_DATA::E1) {
-					// through mouse event even if log mode
-					injectInput(&kid, NULL);
-				}
-			} else {
-				injectInput(&kid, NULL);
-			}
-			updateLastPressedKey(NULL);
-			continue;
-		}
-
-		if (!m_currentFocusOfThread ||
-				!m_currentKeymap) {
-			injectInput(&kid, NULL);
-			Acquire a(&m_log, LogLevel::Error);
-			if (!m_currentFocusOfThread)
-				m_log << L"internal error: m_currentFocusOfThread == NULL"
-				<< std::endl;
-			if (!m_currentKeymap)
-				m_log << L"internal error: m_currentKeymap == NULL"
-				<< std::endl;
-			updateLastPressedKey(NULL);
-			continue;
-		}
-
-		// drop stale pressed marks before evaluating modifiers so the
-		// first key after returning from a secure desktop or an elevated
-		// foreground window is interpreted with the real modifier state
-		resyncKeyStates(false);
-
-		Current c;
-		c.m_keymap = m_currentKeymap;
-		c.m_i = m_currentFocusOfThread->m_keymaps.begin();
-
-		// search key
-		key.addScanCode(ScanCode(kid.MakeCode, kid.Flags));
-		c.m_mkey = s->m_keyboard.searchKey(key);
-		if (!c.m_mkey.m_key) {
-			c.m_mkey.m_key = s->m_keyboard.searchPrefixKey(key);
-			if (c.m_mkey.m_key)
-				continue;
-		}
-
-		// press the key and update counter
-		bool isPhysicallyPressed
-		= !(key.getScanCodes()[0].m_flags & ScanCode::BREAK);
-		if (c.m_mkey.m_key) {
-			if (!c.m_mkey.m_key->m_isPressed && isPhysicallyPressed)
-				++ m_currentKeyPressCount;
-			else if (c.m_mkey.m_key->m_isPressed && !isPhysicallyPressed)
-				-- m_currentKeyPressCount;
-			c.m_mkey.m_key->m_isPressed = isPhysicallyPressed;
-		}
-
-		// create modifiers
-		c.m_mkey.m_modifier = getCurrentModifiers(c.m_mkey.m_key,
-							  isPhysicallyPressed);
-		Keymap::AssignMode am;
-		bool isModifier = fixModifierKey(&c.m_mkey, &am);
-		if (m_isPrefix) {
-			if (isModifier && m_doesIgnoreModifierForPrefix)
-				am = Keymap::AM_true;
-			if (m_doesEditNextModifier) {
-				Modifier modifier = m_modifierForNextKey;
-				modifier.add(c.m_mkey.m_modifier);
-				c.m_mkey.m_modifier = modifier;
-			}
-		}
-
-		if (m_isLogMode) {
-			outputInputToLog(&key, c.m_mkey, LogLevel::Info);
-			if (kid.Flags & KEYBOARD_INPUT_DATA::E1) {
-				// through mouse event even if log mode
-				injectInputThrough(&kid, c.m_mkey.m_key);
-			}
-		} else if (am == Keymap::AM_true) {
-			// true modifier doesn't generate scan code
-			outputInputToLog(&key, c.m_mkey, LogLevel::Debug);
-			logNote(LogLevel::Debug, L"true modifier");
-		} else if (am == Keymap::AM_oneShot || am == Keymap::AM_oneShotRepeatable) {
-			// oneShot modifier doesn't generate scan code
-			outputInputToLog(&key, c.m_mkey, LogLevel::Debug);
-			logNote(LogLevel::Debug,
-					(am == Keymap::AM_oneShot) ? L"one shot modifier"
-					: L"one shot repeatable modifier");
-			if (isPhysicallyPressed) {
-				if (am == Keymap::AM_oneShotRepeatable	// the key is repeating
-						&& m_oneShotKey.m_key == c.m_mkey.m_key) {
-					if (m_oneShotRepeatableRepeatCount <
-							s->m_oneShotRepeatableDelay) {
-						; // delay
-					} else {
-						Current cnew = c;
-						beginGeneratingKeyboardEvents(cnew, false);
-					}
-					++ m_oneShotRepeatableRepeatCount;
-				} else {
-					m_oneShotKey = c.m_mkey;
-					m_oneShotRepeatableRepeatCount = 0;
-				}
-			} else {
-				if (m_oneShotKey.m_key) {
-					Current cnew = c;
-					cnew.m_mkey.m_modifier = m_oneShotKey.m_modifier;
-					cnew.m_mkey.m_modifier.off(Modifier::Type_Up);
-					cnew.m_mkey.m_modifier.on(Modifier::Type_Down);
-					beginGeneratingKeyboardEvents(cnew, false);
-
-					cnew = c;
-					cnew.m_mkey.m_modifier = m_oneShotKey.m_modifier;
-					cnew.m_mkey.m_modifier.on(Modifier::Type_Up);
-					cnew.m_mkey.m_modifier.off(Modifier::Type_Down);
-					beginGeneratingKeyboardEvents(cnew, false);
-				}
-				m_oneShotKey.m_key = NULL;
-				m_oneShotRepeatableRepeatCount = 0;
-			}
-		} else if (c.m_mkey.m_key) {
-			// normal key
-			outputInputToLog(&key, c.m_mkey, LogLevel::Debug);
-			if (isPhysicallyPressed)
-				m_oneShotKey.m_key = NULL;
-			beginGeneratingKeyboardEvents(c, isModifier);
-		} else {
-			// undefined key
-			if (kid.Flags & KEYBOARD_INPUT_DATA::E1) {
-				// through mouse event even if undefined for fail safe
-				injectInput(&kid, NULL);
-			}
-		}
-
-		// if counter is zero, reset modifiers and keys on win32
-		resetModifiersIfIdle();
-
-		key.initialize();
-		updateLastPressedKey(isPhysicallyPressed ? c.m_mkey.m_key : NULL);
+		handleKeyInput(&std::get<KEYBOARD_INPUT_DATA>(event));
 	}
 }
 
 
-Engine::Engine(womsgstream &i_log)
+// process one key event, from the search for its key to what it generates
+void Engine::handleKeyInput(const KEYBOARD_INPUT_DATA *i_kid)
+{
+	auto s = m_setting.load(std::memory_order_acquire);
+
+	// Passing keys on untouched is the right thing to do with no setting
+	// to apply, so this is Info rather than a warning - but the log used
+	// to say nothing at all, leaving "my keys are not being remapped" with
+	// no answer during the seconds the scripter takes to start.  Being
+	// disabled is a deliberate state and stays quiet.
+	reportSticky(&m_noticeSettingNotReady, !s, LogLevel::Info,
+				 L"no setting yet; keys are not remapped", false);
+
+	if (!s ||						// m_setting has not been loaded
+			!m_isEnabled) {	// disabled
+		if (m_isLogMode) {
+			Key key2;
+			addScanCodes(&key2, *i_kid);
+			outputInputToLog(&key2, ModifiedKey(), LogLevel::Info);
+			if (i_kid->Flags & KEYBOARD_INPUT_DATA::E1) {
+				// through mouse event even if log mode
+				injectInput(i_kid);
+			}
+		} else {
+			injectInput(i_kid);
+		}
+		updateLastPressedKey(NULL);
+		return;
+	}
+
+	// Once per state, not once per key event.  These conditions hold until
+	// the focus or the setting changes, and a line per event fills the log
+	// ring - throwing away the lines that say how the state was reached.
+	reportSticky(&m_noticeNoFocusOfThread, !m_currentFocusOfThread,
+				 LogLevel::Error,
+				 L"internal error: m_currentFocusOfThread == NULL");
+	reportSticky(&m_noticeNoKeymap, !m_currentKeymap, LogLevel::Error,
+				 L"internal error: m_currentKeymap == NULL");
+
+	if (!m_currentFocusOfThread ||
+			!m_currentKeymap) {
+		injectInput(i_kid);
+		updateLastPressedKey(NULL);
+		return;
+	}
+
+	const ScanCode scanCode(i_kid->MakeCode, i_kid->Flags & ScanCode::E0E1);
+	const BYTE vkey = static_cast<BYTE>(i_kid->Reserved);
+	// Neither the mouse, nor the Shift and Control that Windows makes up
+	// (0x22a around the numeric keypad, 0x21d for AltGr).  Nobody presses
+	// those, and the key they resemble may well be in use.  Nor an NLS key:
+	// the OS does not see one go up, and has it down for good.
+	const bool isVerifiable =
+		!(i_kid->Flags & KEYBOARD_INPUT_DATA::E1) && i_kid->MakeCode <= 0xff &&
+		!s->isNlsKey(i_kid->MakeCode, i_kid->Flags);
+	// before resyncKeyStates(): what that one releases has yet to be checked,
+	// and has to be left for the next key event
+	resendLostReleases(scanCode, !(i_kid->Flags & KEYBOARD_INPUT_DATA::BREAK));
+
+	// drop stale pressed marks before evaluating modifiers so the
+	// first key after returning from a secure desktop or an elevated
+	// foreground window is interpreted with the real modifier state
+	resyncKeyStates(false);
+
+	Current c;
+	c.m_keymap = m_currentKeymap;
+	c.m_i = m_currentFocusOfThread->m_keymaps.begin();
+
+	// search key
+	addScanCodes(&m_inputKey, *i_kid);
+	c.m_mkey = s->m_keyboard.searchKey(m_inputKey);
+	if (!c.m_mkey.m_key) {
+		c.m_mkey.m_key = s->m_keyboard.searchPrefixKey(m_inputKey);
+		if (c.m_mkey.m_key)
+			return;
+	}
+
+	// press the key and update counter
+	bool isPhysicallyPressed
+	= !(m_inputKey.getScanCodes()[0].m_flags & ScanCode::BREAK);
+
+	// The OS can hold a key down that this engine did not press.
+	// - The press got there without passing through the hook, which is not
+	//   called while an elevated window or a secure desktop is in the
+	//   foreground, and is skipped when it is slow to answer.
+	// - Windows pressed it.  It takes a Shift away around a key of the numeric
+	//   keypad and then presses the one that is physically down, whatever that
+	//   one stands for here.  The hook lets this pass for an injected event.
+	//   The key itself has been seen pressed then, so m_isPressed tells
+	//   nothing.
+	// The hook does swallow the release, though, so the OS will not see one
+	// unless it is sent from here.  That comes before anything the release
+	// sets off, which is not meant to be modified by the stuck key.
+	const bool isPressedOutside =
+		isVerifiable &&
+		m_osInput.keyState(scanCode, vkey) == OsInput::KeyState::Down &&
+		!isHeldOnWin32(scanCode);
+	static const wchar_t pressedOutside[] = L"(pressed outside, released)";
+	if (isPressedOutside && !isPhysicallyPressed)
+		releaseStuckKey(scanCode, pressedOutside);
+
+	if (c.m_mkey.m_key) {
+		if (!c.m_mkey.m_key->m_isPressed && isPhysicallyPressed)
+			++ m_currentKeyPressCount;
+		else if (c.m_mkey.m_key->m_isPressed && !isPhysicallyPressed)
+			-- m_currentKeyPressCount;
+		c.m_mkey.m_key->m_isPressed = isPhysicallyPressed;
+		if (isPhysicallyPressed)
+			c.m_mkey.m_key->m_vkey = vkey;
+	}
+
+	// create modifiers
+	c.m_mkey.m_modifier = getCurrentModifiers(c.m_mkey.m_key,
+						  isPhysicallyPressed);
+	Keymap::AssignMode am;
+	bool isModifier = fixModifierKey(&c.m_mkey, &am);
+	if (m_isPrefix) {
+		if (isModifier && m_doesIgnoreModifierForPrefix)
+			am = Keymap::AM_true;
+		if (m_doesEditNextModifier) {
+			Modifier modifier = m_modifierForNextKey;
+			modifier.add(c.m_mkey.m_modifier);
+			c.m_mkey.m_modifier = modifier;
+		}
+	}
+
+	if (m_isLogMode) {
+		outputInputToLog(&m_inputKey, c.m_mkey, LogLevel::Info, isModifier);
+		if (i_kid->Flags & KEYBOARD_INPUT_DATA::E1) {
+			// through mouse event even if log mode
+			injectInputThrough(i_kid, c.m_mkey.m_key);
+		}
+	} else if (am == Keymap::AM_true) {
+		// true modifier doesn't generate scan code
+		outputInputToLog(&m_inputKey, c.m_mkey, LogLevel::Debug, isModifier);
+		logNote(LogLevel::Debug, L"true modifier");
+	} else if (am == Keymap::AM_oneShot || am == Keymap::AM_oneShotRepeatable) {
+		// oneShot modifier doesn't generate scan code
+		outputInputToLog(&m_inputKey, c.m_mkey, LogLevel::Debug, isModifier);
+		logNote(LogLevel::Debug,
+				(am == Keymap::AM_oneShot) ? L"one shot modifier"
+				: L"one shot repeatable modifier");
+		if (isPhysicallyPressed) {
+			if (am == Keymap::AM_oneShotRepeatable	// the key is repeating
+					&& m_oneShotKey.m_key == c.m_mkey.m_key) {
+				if (m_oneShotRepeatableRepeatCount <
+						s->m_oneShotRepeatableDelay) {
+					; // delay
+				} else {
+					Current cnew = c;
+					beginGeneratingKeyboardEvents(cnew, false);
+				}
+				++ m_oneShotRepeatableRepeatCount;
+			} else {
+				m_oneShotKey = c.m_mkey;
+				m_oneShotRepeatableRepeatCount = 0;
+			}
+		} else {
+			if (m_oneShotKey.m_key) {
+				Current cnew = c;
+				cnew.m_mkey.m_modifier = m_oneShotKey.m_modifier;
+				cnew.m_mkey.m_modifier.off(Modifier::Type_Up);
+				cnew.m_mkey.m_modifier.on(Modifier::Type_Down);
+				beginGeneratingKeyboardEvents(cnew, false);
+
+				cnew = c;
+				cnew.m_mkey.m_modifier = m_oneShotKey.m_modifier;
+				cnew.m_mkey.m_modifier.on(Modifier::Type_Up);
+				cnew.m_mkey.m_modifier.off(Modifier::Type_Down);
+				beginGeneratingKeyboardEvents(cnew, false);
+			}
+			m_oneShotKey.m_key = NULL;
+			m_oneShotRepeatableRepeatCount = 0;
+		}
+	} else if (c.m_mkey.m_key) {
+		// normal key
+		outputInputToLog(&m_inputKey, c.m_mkey, LogLevel::Debug, isModifier);
+		if (isPhysicallyPressed)
+			m_oneShotKey.m_key = NULL;
+		beginGeneratingKeyboardEvents(c, isModifier);
+	} else {
+		// Undefined key.  It goes nowhere from here, so without a line in the
+		// log nothing would tell that it ever came.
+		outputInputToLog(&m_inputKey, c.m_mkey, LogLevel::Debug, isModifier);
+		if (i_kid->Flags & KEYBOARD_INPUT_DATA::E1) {
+			logNote(LogLevel::Debug, L"undefined, sent on as it is");
+			// through mouse event even if undefined for fail safe
+			injectInput(i_kid);
+		} else if (0xff < i_kid->MakeCode) {
+			// the Shift and Control that Windows makes up; see isVerifiable.
+			// The engine has its own idea of those, so they are to be dropped.
+			logNote(LogLevel::Debug, L"made up by Windows, discarded");
+		} else {
+			logNote(LogLevel::Debug, L"undefined key, discarded");
+		}
+	}
+
+	// This press is an auto-repeat of one that got past the hook.  If the key
+	// stands for itself it is down now and this engine's to release, but one
+	// that stands for something else must not stay down as itself.
+	if (isPressedOutside && isPhysicallyPressed && !isHeldOnWin32(scanCode))
+		releaseStuckKey(scanCode, pressedOutside);
+
+	// if counter is zero, reset modifiers and keys on win32
+	resetModifiersIfIdle();
+
+	m_inputKey.initialize();
+	updateLastPressedKey(isPhysicallyPressed ? c.m_mkey.m_key : NULL);
+}
+
+
+Engine::Engine(womsgstream &i_log, OsInput &i_osInput)
 		: m_mutexDepth(0),
 		m_hwndAssocWindow(NULL),
+		m_osInput(i_osInput),
 		m_setting(std::shared_ptr<Setting>{}),
+		m_pauseEvent(),
 		m_buttonsPressed(0),
 		m_dragging(false),
 		m_dragButton(0),
-		m_uipiPid(0),
-		m_uipiBlocked(false),
 		m_keyboardHandler(installKeyboardHook, Engine::keyboardDetour),
 		m_mouseHandler(installMouseHook, Engine::mouseDetour),
 		m_isStopping(false),
 		m_readEvent(NULL),
 		m_queueMutex(NULL),
 		m_isLogMode(false),
-		m_logIndent(0),
 		m_isGeneratingModifiers(false),
 		m_modifierHeaderWritten(false),
+		m_inputLogBlock(i_log),
 		m_isEnabled(true),
 		m_isSynchronizing(false),
 		m_isAborting(false),
@@ -1728,6 +1866,8 @@ Engine::Engine(womsgstream &i_log)
 		m_currentKeyPressCount(0),
 		m_currentKeyPressCountOnWin32(0),
 		m_resyncForceRequested(false),
+		m_releaseAllRequested(false),
+		m_wasOutOfReach(false),
 		m_lastGeneratedKey(NULL),
 		m_oneShotRepeatableRepeatCount(0),
 		m_isPrefix(false),
@@ -1763,8 +1903,6 @@ Engine::Engine(womsgstream &i_log)
 								 PIPE_TYPE_BYTE, 1,
 								 0, 0, 0, NULL);
 	StrExprArg::setEngine(this);
-	// prime the one-time query so that the mouse hook never runs it
-	ownIntegrityLevel();
 
 	m_msllHookCurrent.pt.x = 0;
 	m_msllHookCurrent.pt.y = 0;
@@ -1780,9 +1918,9 @@ Engine::Engine(womsgstream &i_log)
 
 // start keyboard handler thread
 void Engine::start() {
-	m_keyboardHandler.start(this);
-	m_mouseHandler.start(this);
-
+	// The hooks queue key events from the moment they are installed, so the
+	// queue has to be there first.  The other way round, a key pressed in
+	// between found no queue and no mutex, and took the hook thread down.
 	m_inputQueue = std::make_unique<std::deque<InputEvent>>();
 	m_isStopping = false;
 	m_isAborting = false;
@@ -1792,6 +1930,9 @@ void Engine::start() {
 	m_ol.Offset = 0;
 	m_ol.OffsetHigh = 0;
 	m_ol.hEvent = m_readEvent;
+
+	m_keyboardHandler.start(this);
+	m_mouseHandler.start(this);
 
 	CHECK_TRUE( m_threadHandle = (HANDLE)_beginthreadex(NULL, 0, keyboardHandler, this, 0, &m_threadId) );
 }
@@ -1891,10 +2032,14 @@ void Engine::applySetting(std::shared_ptr<Setting> newSetting) {
 		for (Keyboard::KeyIterator i = old->m_keyboard.getKeyIterator();
 				*i; ++ i) {
 			Key *key = raw->m_keyboard.searchKey(*(*i));
+			// nothing in the new setting could release this one
+			if (!key && (*i)->m_isPressedOnWin32)
+				generateKeyEvent(*i, false, false);
 			if (key) {
 				key->m_isPressed = (*i)->m_isPressed;
 				key->m_isPressedOnWin32 = (*i)->m_isPressedOnWin32;
 				key->m_isPressedByAssign = (*i)->m_isPressedByAssign;
+				key->m_vkey = (*i)->m_vkey;
 			}
 		}
 		if (m_lastGeneratedKey)
@@ -1911,27 +2056,149 @@ void Engine::applySetting(std::shared_ptr<Setting> newSetting) {
 
 	m_setting.store(std::move(newSetting), std::memory_order_release);
 
-	g_hookData->m_correctKanaLockHandling = raw->m_correctKanaLockHandling;
-	if (m_currentFocusOfThread) {
-		for (FocusOfThreads::iterator i = m_focusOfThreads.begin();
-				i != m_focusOfThreads.end(); i ++) {
-			FocusOfThread *fot = &(*i).second;
-			raw->m_keymaps.searchWindow(&fot->m_keymaps,
-										fot->m_className, fot->m_titleName);
-		}
+	// The marks of keys the new setting does not have are gone, so the counts
+	// have to be taken again.  Left too high they would never come back to
+	// zero, and resetModifiersIfIdle() would not run again.
+	const bool wasPressed = 0 < m_currentKeyPressCount;
+	m_currentKeyPressCount = 0;
+	m_currentKeyPressCountOnWin32 = 0;
+	for (Keyboard::KeyIterator i = raw->m_keyboard.getKeyIterator(); *i; ++ i) {
+		if ((*i)->m_isPressed)
+			++ m_currentKeyPressCount;
+		if ((*i)->m_isPressedOnWin32)
+			++ m_currentKeyPressCountOnWin32;
 	}
+	if (wasPressed)
+		resetModifiersIfIdle();
+
+	g_hookData->m_correctKanaLockHandling = raw->m_correctKanaLockHandling;
+
+	// Every registered thread, unconditionally.  This used to be skipped while
+	// m_currentFocusOfThread was NULL, which is its state until the engine
+	// thread has seen its first event - so on the very first load the threads
+	// that had already reported their focus, and were therefore registered
+	// with an empty keymap list (setFocus, while there was no Setting to
+	// search), kept that empty list.  setFocus does not come back to them
+	// while the window has not changed, so the setting never took effect on
+	// those threads for the rest of the session - the keys they saw were not
+	// remapped, and an internal error was reported for every one of them.
+	size_t refilled = 0;
+	for (FocusOfThreads::iterator i = m_focusOfThreads.begin();
+			i != m_focusOfThreads.end(); i ++) {
+		FocusOfThread *fot = &(*i).second;
+		if (fot->m_keymaps.empty())
+			++ refilled;
+		raw->m_keymaps.searchWindow(&fot->m_keymaps,
+									fot->m_className, fot->m_titleName);
+	}
+
 	raw->m_keymaps.searchWindow(&m_globalFocus.m_keymaps, L"", L"");
 	if (m_globalFocus.m_keymaps.empty()) {
-		Acquire a(&m_log, LogLevel::Error);
-		m_log << L"internal error: m_globalFocus.m_keymap is empty"
-		<< std::endl;
+		// front() on an empty list is undefined, and what it hands back is not
+		// NULL - it would pass the guard in keyboardHandler() and be
+		// dereferenced.  Fall back to the state checkFocusWindow() uses when
+		// there is no global focus instead.
+		{
+			Acquire a(&m_log, LogLevel::Error);
+			m_log << L"internal error: m_globalFocus.m_keymaps is empty"
+			<< std::endl;
+		}
+		m_currentFocusOfThread = NULL;
+		setCurrentKeymap(NULL);
+	} else {
+		m_currentFocusOfThread = &m_globalFocus;
+		setCurrentKeymap(m_globalFocus.m_keymaps.front());
 	}
-	m_currentFocusOfThread = &m_globalFocus;
-	setCurrentKeymap(m_globalFocus.m_keymaps.front());
 	m_hwndFocus = NULL;
 
-	Acquire a(&m_log, LogLevel::Info);
-	m_log << L"successfully loaded (scripter)." << std::endl;
+	// "loaded" was ambiguous: the scripter reports the end of its own work on
+	// the same log, so a setting that was compiled but never reached the
+	// engine looked exactly like one that had.  This line is the engine's.
+	{
+		LogBlock block(m_log, LogLevel::Info);
+		{
+			Acquire a(&m_log, LogLevel::Info);
+			// the mark a reload is checked by: never folded
+			m_log.passThrough();
+			m_log << L"setting activated: " << raw->m_keymaps.size()
+			<< L" keymaps, " << raw->m_keySeqs.size() << L" keyseqs, "
+			<< raw->m_keyboard.countKeys() << L" keys" << std::endl;
+		}
+		if (m_log.wouldLog(LogLevel::Debug)) {
+			Acquire a(&m_log, LogLevel::Debug);
+			m_log << L"global keymaps: " << m_globalFocus.m_keymaps.size()
+			<< L", focus threads: " << m_focusOfThreads.size()
+			<< L" (" << refilled << L" had no keymap)" << std::endl;
+		}
+	}
+	// Cleared without a word: the line above already says the setting is in
+	// force, and there was nothing wrong to recover from.
+	reportSticky(&m_noticeSettingNotReady, false, LogLevel::Info,
+				 L"no setting yet; keys are not remapped", false);
+}
+
+
+// fill an empty keymap list; see the header for why one can be empty at all
+bool Engine::ensureKeymaps(FocusOfThread *io_fot,
+						   const std::shared_ptr<Setting> &i_setting) {
+	if (!io_fot || !i_setting || !io_fot->m_keymaps.empty())
+		return false;
+
+	i_setting->m_keymaps.searchWindow(&io_fot->m_keymaps,
+									  io_fot->m_className, io_fot->m_titleName);
+	// Not silent: applySetting() is supposed to have done this already, so
+	// getting here means a thread was missed and the reason is worth knowing.
+	Acquire a(&m_log, LogLevel::Warn);
+	m_log << L"recovered the keymaps of thread " << io_fot->m_threadId
+	<< L" (" << io_fot->m_keymaps.size() << L" keymaps)" << std::endl;
+	return true;
+}
+
+
+// may an ad-hoc key sequence run ?  see the header
+bool Engine::canRunAdHocKeySeq(const AdHocKeySeq &i_item,
+							   const std::shared_ptr<Setting> &i_setting,
+							   const wchar_t **o_reason) const {
+	*o_reason = NULL;
+	if (!i_setting || !m_isEnabled)
+		return false;
+	if (!i_item || !i_item->keySeq)
+		return false;
+	if (i_item->origin != i_setting) {
+		// materialized against a Setting that has been replaced by a reload;
+		// its Key* would dangle
+		*o_reason = L"ad-hoc key sequence discarded (setting reloaded)";
+		return false;
+	}
+	if (!m_currentFocusOfThread || !m_currentKeymap ||
+			m_currentFocusOfThread->m_keymaps.empty()) {
+		*o_reason = L"ad-hoc key sequence discarded (no keymap)";
+		return false;
+	}
+	return true;
+}
+
+
+// report a sticky condition as it starts and as it clears
+void Engine::reportSticky(StickyNotice *io_notice, bool i_isActive,
+						  LogLevel i_level, const wchar_t *i_message,
+						  bool i_doesReportRecovery) {
+	if (i_isActive) {
+		if (!io_notice->shouldReport())
+			return;
+		Acquire a(&m_log, i_level);
+		m_log << i_message << std::endl;
+		return;
+	}
+
+	size_t suppressed = 0;
+	if (!io_notice->clear(&suppressed) || !i_doesReportRecovery)
+		return;
+	Acquire a(&m_log, i_level);
+	m_log << L"recovered: " << i_message;
+	if (0 < suppressed)
+		m_log << L" (suppressed " << suppressed << L" more)";
+	m_log << std::endl;
 }
 
 
@@ -2001,6 +2268,41 @@ void Engine::unlocked()
 	SetEvent(m_readEvent);
 }
 
+
+// enable/disable engine
+void Engine::enable(bool i_isEnabled)
+{
+	// the hook goes by this flag, so it has to change right away
+	m_isEnabled = i_isEnabled;
+	if (!i_isEnabled) {
+		// store the flag before SetEvent; see unlocked()
+		m_releaseAllRequested.store(true);
+		SetEvent(m_readEvent);
+	}
+}
+
+
+// tell which window has come to the foreground
+void Engine::foregroundChanged(HWND i_hwnd)
+{
+	const bool isOutOfReach = m_osInput.isOutOfReach(i_hwnd);
+	if (m_wasOutOfReach && !isOutOfReach)
+		unlocked();
+	m_wasOutOfReach = isOutOfReach;
+}
+
+
+// tell that another desktop is on the screen, or that this one is back
+void Engine::desktopSwitched(HWND i_foreground)
+{
+	// Whichever way it went, the other desktop has been there.  Without a
+	// window in the foreground it still is, or the one that comes up next
+	// tells of the end of it.
+	m_wasOutOfReach = true;
+	if (i_foreground)
+		foregroundChanged(i_foreground);
+}
+
 void Engine::checkShow(HWND i_hwnd) {
 	// update show style of window
 	// this update should be done in hook DLL, but to
@@ -2068,8 +2370,10 @@ bool Engine::setFocus(HWND i_hwndFocus, DWORD i_threadId,
 	// to account for from the log alone.  notifySetFocus() no longer sends
 	// these, so one arriving means it came from somewhere else.
 	if (i_hwndFocus == NULL) {
-		Acquire a(&m_log, LogLevel::Debug);
-		m_log << L"NoFocusWindow: THREADID: " << i_threadId << std::endl;
+		if (m_log.wouldLog(LogLevel::Debug)) {
+			Acquire a(&m_log, LogLevel::Debug);
+			m_log << L"NoFocusWindow: THREADID: " << i_threadId << std::endl;
+		}
 		return true;
 	}
 
@@ -2146,7 +2450,6 @@ bool Engine::setShow(bool i_isMaximized, bool i_isMinimized,
 	Lock lock(this);
 	if (m_isSynchronizing)
 		return false;
-	Acquire b(&m_log, LogLevel::Debug);
 	Modifier::Type max, min;
 	if (i_isMDI == true) {
 		max = Modifier::Type_MdiMaximized;
@@ -2157,12 +2460,18 @@ bool Engine::setShow(bool i_isMaximized, bool i_isMinimized,
 	}
 	m_currentLock.on(max, i_isMaximized);
 	m_currentLock.on(min, i_isMinimized);
-	m_log << L"Set show to " << (i_isMaximized ? L"Maximized" :
-									i_isMinimized ? L"Minimized" : L"Normal");
-	if (i_isMDI == true) {
-		m_log << L" (MDI)";
+	// The lock state above is set whether or not anything is logged; only the
+	// message below is conditional.  Still inside Lock, so the order stays
+	// mutex then log.
+	if (m_log.wouldLog(LogLevel::Debug)) {
+		Acquire b(&m_log, LogLevel::Debug);
+		m_log << L"Set show to " << (i_isMaximized ? L"Maximized" :
+										i_isMinimized ? L"Minimized" : L"Normal");
+		if (i_isMDI == true) {
+			m_log << L" (MDI)";
+		}
+		m_log << std::endl;
 	}
-	m_log << std::endl;
 	return true;
 }
 

@@ -69,8 +69,9 @@ typedef struct NYsCallbacks {
 } NYsCallbacks;
 
 // scripterのメインループを開始。以下の場合、処理を終了する
-// - Engineから終了コマンドを受信した場合 (返り値: 0)
-// - on_load_setting()がfalseを返した場合 (返り値: 1)
+// - Engineから終了コマンドを受信した場合、または ctrl パイプが EOF になった場合 (返り値: 0)
+// - callbacks が不正、または環境変数 NYS_CTRL / NYS_CMD からパイプを得られない場合 (返り値: 1)
+// on_load_setting() が false を返しても終了しない (その回の設定を捨てて次のコマンドを待つ)
 // callbacks: コールバックテーブル (on_load_setting は必須)
 // exeCtx:   各コールバックに透過的に渡される呼び出し元コンテキストポインタ
 // コールバックは呼び出し元スレッドで実行され、ctrl ストリームの読み出しは
@@ -97,14 +98,23 @@ NYS_API uint32_t nys_version(void);
 
 // 各項目設定。on_load_setting内で下記APIを呼び出して設定情報を構築する。
 // on_load_setting終了時までキューイングしておき、trueが返却されたらEngineにCmdCommitとともに送信される。
-// falseが返却されたら、キューをキャンセルしてCmdAbortが送信される。
+// falseが返却されたら、キューを破棄してその旨をログに出す。Engine へは何も送らない (現在の設定がそのまま残る)。
+
+// nys_reg_keyseq() に渡すアクションのモディファイア文脈
+// キーシーケンスの右辺は基本モディファイアと U- / D- だけを持てる。
+// 名前付きキーシーケンスの定義と置換先は、ASSIGN 系 (R-, NL-, M0-, L0- など) も持てる。
+enum {
+	NYS_MODCTX_KEYSEQ = 0,		// key / event の割り当ての右辺
+	NYS_MODCTX_ASSIGN = 1,		// 名前付きキーシーケンスの定義、置換先
+};
 
 // キーシーケンスを登録し、割り当てられたインデックスを返す。失敗した場合は -1 を返す。
 // name が指定されており、同名のキーシーケンスが既に登録済みの場合は内容を上書きして既存のインデックスを返す。
 // 登録されたキーシーケンスはプロセス終了時まで保持される。
 // name: キーシーケンス名 (NULL で匿名。空文字列不可)
 // actions: キーシーケンスの内容をmayu構文で記述した文字列 (例: "A B C", "&BeginningOfLine", "$otherseq")
-NYS_API int nys_reg_keyseq(const char* name, const char* actions);
+// context: NYS_MODCTX_* のいずれか
+NYS_API int nys_reg_keyseq(const char* name, const char* actions, int context);
 
 // def key ... 相当
 // names: キー名のNYsStrs(全ての要素は文字列であること) (複数のエイリアス名を含む)
@@ -135,25 +145,33 @@ NYS_API bool nys_def_subst(const NYsStrs* lhs_mod_keys, int rhs_keyseq_idx);
 NYS_API bool nys_def_option(const char* option_name, const char* value);
 
 
-// keymap, keymap2, window 相当。キーマップ依存の命令は、以後このキーマップに紐付けられる
+// キーマップの定義が、現在のキーマップ (以後の割り当ての行き先) をどうするか
+// キーマップの宣言と、以後の割り当ての行き先の選択は別の判断である。
+// .mayu は入ったまま戻らず、Ruby DSL の keymap / window はブロック無しなら宣言だけ、ブロック付きならブロックを開く。
+typedef enum NYsKeymapScope {
+	NYsKeymapScope_Declare = 0,	// 宣言だけ。現在のキーマップは動かない
+	NYsKeymapScope_Enter   = 1,	// 宣言して現在のキーマップにする。戻らない (.mayu)
+	NYsKeymapScope_Block   = 2,	// 宣言して、nys_end_keymap() まで現在のキーマップにする
+} NYsKeymapScope;
+
+// keymap, keymap2, window 相当
+// scope: NYsKeymapScope のいずれか
 // keyword: "keymap", "keymap2", "window" のいずれか
 // name: キーマップ名
 // window_class: ウィンドウクラス名の正規表現 (window以外は NULL)
-// window_title: ウィンドウタイトルの正規表現 (window以外は NULL)
-// window_op: "&&", "||", または NULL (window以外は NULL)
+// window_title: ウィンドウタイトルの正規表現 (使わなければ NULL)
+// op: "&&", "||", または NULL (既定は "&&")
 // parent_name: 親キーマップ名 (なければ NULL)
 // default_keyseq_idx: デフォルトキーシーケンスのインデックス (-1 はなし)
-NYS_API bool nys_begin_keymap(const char* keyword, const char* name,
+NYS_API bool nys_def_keymap(NYsKeymapScope scope,
+                            const char* keyword, const char* name,
                             const char* window_class, const char* window_title,
                             const char* op, const char* parent_name,
                             int default_keyseq_idx);
 
-// キーマップのスコープを囲む。nys_push_keymap() が現在のキーマップを退避し、
-// nys_pop_keymap() がそれを戻す。ブロック付きの keymap / window は
-// push → nys_begin_keymap → ブロック実行 → pop の順に呼ぶ。
-// ブロック無しの形式はどちらも呼ばず、次の nys_begin_keymap まで有効なまま。
-NYS_API bool nys_push_keymap(void);
-NYS_API bool nys_pop_keymap(void);
+// nys_def_keymap(NYsKeymapScope_Block, ...) で開いたキーマップを閉じ、
+// ブロックに入ったときのキーマップに戻す (ブロックの後に続く割り当てがブロックに吸い込まれないようにする)
+NYS_API bool nys_end_keymap(void);
 
 // key KEY = ... 相当
 // lhs_mod_keys: 左辺の修飾キー文字列のNYsStrs(全ての要素は文字列であること) (例: "A", "S-A", "~S-A")
@@ -183,6 +201,15 @@ NYS_API int nys_get_keyseq_idx(const char* name);
 // on_exec_user_func: 関数のハンドラ
 NYS_API bool nys_reg_user_func(const char* func_name, nys_on_exec_user_func on_exec_user_func);
 
+// define <symbol> 相当
+// 現在のシンボル集合に加え、以後の nys_has_symbol() から見えるようにする。
+// flushQueue() で DefSymbol として送出される。冪等。
+NYS_API bool nys_define_symbol(const char* name);
+
+// 指定のシンボルが現在のシンボル集合に定義されていれば true を返す
+// (集合は Start コマンドが運ぶシンボルと nys_define_symbol() で足したもの)
+NYS_API bool nys_has_symbol(const char* name);
+
 // キューに登録した設定情報をリセットする。
 NYS_API bool nys_reset_setting(void);
 
@@ -191,13 +218,13 @@ NYS_API bool nys_reset_setting(void);
 NYS_API bool nys_load_mayu(void);
 
 // adhocなキーシーケンスの実行をEngine側に要求する
-// - キーシーケンスでの &ExecUserFunc は使用禁止 (無限ループ防止のため実装内でガード、falseを返す)
+// - キーシーケンスでの &ExecUserFunc (@FuncName も同じ) は使用禁止 (無限ループ防止のため実装内でガード、falseを返す)
 // - on_exec_user_func内で使用する (そのコールバックのトリガーコンテキストで実行される)
 // - on_load_setting内では使用禁止 (falseを返す)
 NYS_API bool nys_exec_keyseq(const char* actions);
 
 // 指定パスの .mayu ファイルをコンパイルしてキューに積む
-// path: UTF-8 ファイルパス (相対パスは設定ファイルと同ディレクトリから解決)
+// path: UTF-8 ファイルパス (相対パスは設定ファイル探索パス (config → root) から解決)
 // on_load_setting 内でのみ有効
 NYS_API bool nys_include_mayu(const char* path);
 
@@ -218,7 +245,7 @@ NYS_API const char* nys_paths_config(void);
 // name: ファイル名 (NULL または "" でデフォルト .mayu を探索)
 //       絶対パス: 読み取り可能かだけを確認
 //       相対パス: 設定ファイル探索パス (config → root) から検索
-// out_path: 解決した絶対パス (NULL 可) — 次回本関数呼び出しまで有効
+// out_path: 解決した絶対パス (NULL 可) — 呼び出したコールバックから戻るまで有効
 // 返り値: ファイルが見つかれば true (見つからない場合は nys_last_error() にエラーが入る)
 // on_load_setting / on_exec_user_func 内で有効
 NYS_API bool nys_resolve_config_path(const char*  name,
@@ -243,6 +270,12 @@ NYS_API int nys_scancode_map_length(void);
 // from_word: 変換元スキャンコード, to_word: 変換先スキャンコード (0 はキー無効化)
 // 両 out ポインタは NULL 可。idx が範囲外なら false を返す
 NYS_API bool nys_scancode_map_entry(int idx, unsigned* from_word, unsigned* to_word);
+
+// word (nys_sc_resolve で解決した値) が "def option nls-keys" で登録されていれば true を返す
+// 直近の nys_def_option("nls-keys", ...) の内容を、Setting の構築と同じ方法で解釈したもの。
+// その呼び出しより後に定義したキーは、オプションを設定し直すまで見えない
+// on_load_setting 内でのみ有効
+NYS_API bool nys_is_nls_key_word(int word);
 
 // 最後のエラーメッセージを返す (UTF-8 NUL 終端)
 // エラーなし / 未発生の場合は NULL を返す
@@ -317,13 +350,13 @@ NYS_API bool nys_would_log(NYsLogLevel level);
    環境変数 `NYS_CTRL` / `NYS_CMD` からパイプハンドルを取得して初期化処理を行なった後、
    `callbacks->on_load_setting(exeCtx)` が呼ばれる。
 2. `on_load_setting` が `true` を返すと、キューイングした設定情報および CmdCommit を送信。以後コマンド要求待ち。
-    - `false` を返すとキューを破棄して CmdAbort を送信。
+    - `false` を返すとキューを破棄してログに出す。Engine へは何も送らないので、現在の設定がそのまま残る。
 3. Engineがユーザー定義関数呼び出し (`&ExecUserFunc` / `@func_name`) を実行すると、ctrlチャネル経由でExecUserFuncコマンドと引数・トリガーコンテキストが届く。
     scripterは関数名で `nys_reg_user_func` に登録したハンドラをルックアップし、`(exeCtx, func_name, args)` として呼び出す。
     - ユーザー定義関数内で、Engineのキーシーケンスを実行したい場合は、`nys_exec_keyseq()` を呼び出す。
       トリガーコンテキストは内部で自動的に引き継がれる。
 4. Engineが終了を選択すると、`callbacks->on_quit(exeCtx)` が呼ばれた後 `nys_start()` が終了する。
-    - 再読み込み時はscripterプロセス終了後、再起動される (プロセス再起動方式は未実装)。
+    - 設定の再読み込みも同じ経路で、Engine は scripter プロセスを終了させてから起動し直す。
 
 `nys_start()` は 2 スレッドで動く。ctrl ストリームの読み出しは専用スレッドが行い、
 コールバックは呼び出し元スレッドで実行される。したがって手順 1〜3 のコールバック実行中でも

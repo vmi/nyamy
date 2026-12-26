@@ -31,7 +31,7 @@ flowchart TD
     end
 
     subgraph queue["engine.cpp — 入力キュー"]
-        D[/"m_inputQueue (deque&lt;InputEvent&gt;)<br>variant&lt;KEYBOARD_INPUT_DATA, AdHocKeySeq&gt;<br>m_queueMutex で保護<br>SetEvent(m_readEvent)"/]
+        D[/"m_inputQueue (deque&lt;InputEvent&gt;)<br>variant&lt;KEYBOARD_INPUT_DATA, AdHocKeySeq,<br>shared_ptr&lt;Setting&gt;&gt;<br>m_queueMutex で保護<br>SetEvent(m_readEvent)"/]
     end
 
     subgraph handler["engine.cpp — Engine::keyboardHandler()<br>専用スレッド (keyboardHandlerThread)"]
@@ -54,7 +54,7 @@ flowchart TD
         SY["funcSync() / funcWait()<br>waitWhileUnlocked() で駐機<br>m_mutex を解放して待つ<br>完了 / タイムアウトで続行、<br>シャットダウンで打ち切り"]
     end
 
-    P["injectInput()<br>SendInput() で Windows へ再注入"]
+    P["injectInput()<br>OsInput (Win32Input) の SendInput() で<br>Windows へ再注入"]
     Q([Windows が通常キー入力として処理])
 
     A -->|WH_KEYBOARD_LL| B
@@ -108,6 +108,20 @@ flowchart TD
 | modifier / oneShot 処理 | `keyboardHandler` 通常パスで実施 | 非適用 |
 | `generateKeySeqEvents` の Part | Down / Up (物理押下に応じて) | `Part_all` |
 
+### 入力キューの排他
+
+入力キュー `m_inputQueue` に積むのは、キーボード / マウスのフック、UI スレッドの `scheduleSetting()`、scripter data スレッドの `scheduleAdHocKeySeq()` で、取り出すのは engine スレッドだけである。排他は `m_queueMutex`、起床は手動リセットのイベント `m_readEvent` で行い、次の 3 つを常に成り立たせる。
+
+- キューへの操作は、積む側も取り出す側も、すべて `m_queueMutex` の中で行う
+- 誰も `m_queueMutex` を持っていない間は、キューが空でなければ `m_readEvent` がシグナル状態にある。積む側は push と `SetEvent()` をロックの中で行い、engine スレッドはロックの中でキューが空のときだけ `ResetEvent()` する。`unlocked()` はロックの外で `SetEvent()` するだけなので、余分に起こすことしかない (起きてキューが空なら待ちに戻る)
+- `m_queueMutex` を持ったまま他のロックを取らない。積む側は `m_mutex` にもログにも触れず、engine スレッドは注入や `m_mutex` を伴う処理 (再同期を含む) の前に手放す。フックスレッドがここで待たされると、そのキーはタイムアウトで NYamy を素通りする
+
+engine スレッドは `SignalObjectAndWait(m_queueMutex, m_readEvent, ...)` で待つが、**この API は待ち終わってもミューテックスを取り直さない**。そのため戻った直後に取り直す。手放してから待ちに入るまでの間に `SetEvent()` が入っても、イベントは手動リセットなので消えずに残り、待ちはすぐ戻る。また、この API が手放すのは 1 段だけなので、どの経路でも入る直前に持っているのはちょうど 1 段にしておく。2 段持ったまま入ると待っている間もロックが残り、フックが止まる。
+
+旧 Yamy 以来この取り直しが無く、engine スレッドはキューをロック無しで触っていた (#18)。キーイベントが 2 つほぼ同時に届くと、後の方が次の打鍵まで処理されない、失われる、2 回読まれる、といったことが起き、修飾キーの解放でこれが起きると押しっぱなしになる。
+
+キュー・ミューテックス・イベントは、`Engine::start()` でフックを導入するより先に作る。フックは導入した瞬間からキーを積みにくるためである。
+
 ---
 
 ## 2. フォーカス追跡フロー
@@ -119,6 +133,87 @@ WH_GETMESSAGE / WH_CALLWNDPROC フックは **グローバルフック** (thread
 - **nyamyd32.exe (32-bit)** が `installMessageHook(0)` を呼ぶ → **nyamy32.dll** が 32-bit プロセスに注入
 
 どちらの DLL も同じ hook.cpp を共有しており、フォーカス変化を **メールスロット** で nyamy.exe へ送る。
+
+### フォーカス・スレッド・メッセージキューの関係
+
+以降の仕組みは、この 3 つの関係を押さえていないと「なぜスレッドを追いかけるのか」が読み取れない。**先にここを読むこと。**
+
+#### Win32 側の前提
+
+- キーボードフォーカスは**プロセス単位でもウィンドウ単位でもなく、メッセージキュー単位**で 1 つ。既定ではスレッドごとに 1 本のキューを持つので、実質「スレッドごとに 1 つ」になる
+- したがって **`GetFocus()` は呼び出したスレッドのキューのフォーカスウィンドウしか返さない。** 他スレッドのフォーカスは見えない
+- 複数スレッドのキューは結合されうる (API としては `AttachThreadInput()`)。結合されると、その**グループ全体で 1 つのフォーカス**を共有する。WinUI 3 のアプリは**結合された状態にあることを実測で確認済み**で、トップレベルと入力コントロールが別スレッドでありながら 1 つのフォーカスを持つ。どの API で結合されているかまでは追っていない (後述の「マルチ UI スレッドのアプリ」)
+- 外から覗く手段は `GetGUIThreadInfo()`。スレッド ID を渡すとそのスレッド (結合されていればそのグループ) の `hwndFocus` / `hwndActive` が得られる
+
+#### 追跡が何に使われるか
+
+**キーの出力先を決めるためではない。** 用途は 3 つある。
+
+| 用途 | 使うもの | 実体 |
+|---|---|---|
+| **入力の分類** | フォーカスウィンドウの**クラス名とタイトル** | どの `window` キーマップを当てるかの照合。追跡の主目的で、大半はこれ |
+| **ウィンドウ操作の宛先** | フォーカスウィンドウの **HWND** | `&WindowMaximize` / `&WindowMove` / `&WindowRaise` / `&WindowIdentify` など。`m_hwndFocus` が `FunctionParam::m_hwnd` になる (engine.cpp) |
+| **対象スレッド上での実行** | 対象の **HWND とスレッド** | `&SetImeString` / `&SetImeStatus` / `&Recenter` / `&Sync`。後述 |
+
+#### 出力側は宛先を持たない
+
+**リマップ結果の注入は `SendInput()` で、宛先を指定できない。** システム全体の入力キューへ入り、その瞬間フォーカスを持っているところへ届く (`injectInput()`, engine.cpp)。nyamy は届け先を選んでいないし、選べない。
+
+この非対称性が全体の形を決めている。**入る側 (分類) はスレッドを知る必要があり、出る側 (注入) は知りようがない。** 生成中のキーシーケンスの途中でフォーカスが移れば、残りは移った先へ入る。`&Sync` / `&Wait` はその順序を取るための道具であって、宛先を固定する手段ではない。
+
+#### threadId は「突き合わせの鍵」
+
+報告側と照会側は別々の経路でスレッドに辿り着き、**スレッド ID で出会う**。
+
+```mermaid
+---
+config:
+  layout: elk
+---
+flowchart LR
+    subgraph app["対象アプリのプロセス"]
+        T1["UI スレッド A<br>トップレベル窓"]
+        T2["UI スレッド B<br>入力コントロール"]
+        DLL["nyamy64.dll / nyamy32.dll<br>notifySetFocus()"]
+    end
+    subgraph ny["nyamy.exe"]
+        FOT[("m_focusOfThreads<br>threadId → hwnd / class / title")]
+        CFW["checkFocusWindow()"]
+        KM["キーマップ選択"]
+    end
+
+    T1 -.->|"GetFocus() は自スレッドのキューのみ"| DLL
+    T2 -.->|"GetFocus() は自スレッドのキューのみ"| DLL
+    DLL -->|"threadId 付きで通知<br>(メールスロット)"| FOT
+    CFW -->|"GetForegroundWindow()<br>→ GetGUIThreadInfo()<br>→ hwndFocus の所有スレッド"| FOT
+    FOT --> KM
+```
+
+- **報告側** (`notifySetFocus()`, hook.cpp): 対象プロセスに注入された DLL が、フォーカス変化のメッセージを見て `GetFocus()` を呼ぶ。取れるのは自スレッドのフォーカスだけなので、報告は必然的に「スレッド X のフォーカスは窓 H、クラスは C」という形になる
+- **保管** (`setFocus()`, engine.cpp): nyamy は **threadId をキー**に `m_focusOfThreads` へ積む
+- **照会側** (`checkFocusWindow()` → `focusThreadOf()`, engine.cpp): キーイベントごとに `GetForegroundWindow()` から始め、`GetGUIThreadInfo()` で `hwndFocus` を得て、**その所有スレッド**の ID で引く
+
+つまり threadId は**送信先ではなく結合キー**。両側がスレッドでしか物を言えないため、そこで突き合わせている。この鍵が外れると「登録はあるのに引けない」「別スレッドのエントリを引く」という形で壊れ、症状はウィンドウ別キーマップが効かないことになる。後述の「マルチ UI スレッドのアプリ」はまさにこの鍵が外れていた話。
+
+#### なぜ nyamy 自身で調べないのか
+
+照会側は毎回 `GetForegroundWindow()` を引いているのだから、クラス名も自分で取れそうに見える。実際、コンソールウィンドウについては `checkFocusWindow()` が自前で `GetClassName()` / `GetWindowText()` を引く経路を持っている。それでも通知に頼るのは、**アプリの中でしか分からない状態があるため**。
+
+- **メニューループ中は `MENU` として報告される** (`t.m_isInMenu` → `getClassNameTitleName()`, hook.cpp)。メニューに入った/出たは `WM_ENTERMENULOOP` / `WM_EXITMENULOOP` を見ないと分からず、外からは取れない
+- タイトルの制御文字のエスケープなど、照合対象の正規化が DLL 側で行われている (自前で引くコンソール経路も同じエスケープを再現している)
+- 後述のスレッド固有処理のために、いずれにせよ DLL は対象プロセスに要る
+
+#### 対象スレッド上でしか実行できない処理
+
+IME 操作はスレッド固有のコンテキストを触るので、**nyamy のプロセスからは実行できない**。`&SetImeString` の流れ (`funcSetImeString()`, function.cpp):
+
+1. nyamy が `PostMessage(m_hwndFocus, WM_MAYU_MESSAGE, MayuMessage_funcSetImeString, 長さ)` — **対象スレッドのメッセージキューへ**投げる
+2. nyamy が名前付きパイプ (`m_hookPipe`) へ本文を書く
+3. 対象プロセスの DLL が、そのスレッドの `getMessageProc()` でメッセージを拾い、パイプから読んで IME を操作する
+
+`&Recenter` / `&SetImeStatus` も同じ経路。`&Sync` も同型で、nyamy が同期用スキャンコードを注入し、**それが対象スレッドのキューを通過したのを DLL が見て** `Notify::Type_sync` を返す (hook.cpp の `getMessageProc()`)。「対象アプリが注入済みの入力を実際に取り込み終えた」ことを知るための、スレッド単位のランデブーである (5 章)。
+
+ここだけは HWND とスレッドが**本当の宛先**として働く。
 
 ### 通知チャネル
 
@@ -211,7 +306,7 @@ flowchart TD
 
 WinUI 3 のアプリは、**トップレベルウィンドウと入力コントロールが別スレッド**にある。Win11 のメモ帳では `Notepad` と `NotepadTextBox` / `RichEditD2DPT` が別スレッドで、タブごとにも分かれる。`Microsoft.UI.Content.DesktopChildSiteBridge` / `InputSiteWindowClass` が並ぶ典型的な WinUI 3 構成なので、**メモ帳固有ではなく WinUI 3 全般**に当てはまる。
 
-この構造が、フォーカス追跡の前提を 2 つ壊していた (2026-08-15 に修正)。
+この構造が、フォーカス追跡の前提を 2 つ壊していた (2026-08-15 に修正)。いずれも「フォーカス・スレッド・メッセージキューの関係」で述べた**突き合わせの鍵が外れる**話である。
 
 1. **通知の潰し合い。** `notifySetFocus()` の重複判定に使う `m_hwndFocus` が `static Globals` にあり、プロセスグローバルだった。入力キューが結合された複数の UI スレッドが互いを潰し合い、後から名乗るスレッドの通知が抑止される。→ `m_hwndFocus` と `m_isInMenu` を `thread_local` へ移した
 2. **引き方のずれ。** `checkFocusWindow()` は `GetForegroundWindow()` のスレッド＝**トップレベルのスレッド**で `m_focusOfThreads` を引くが、登録側はフックが `GetCurrentThreadId()` ＝**通知を出したフォーカス側のスレッド**で登録する。→ `focusThreadOf()` を追加し、**常にフォーカスウィンドウを辿ってその所有スレッドで引く**ようにした
@@ -224,11 +319,14 @@ WinUI 3 のアプリは、**トップレベルウィンドウと入力コント�
 
 ### ウィンドウ調査のターゲット選択
 
-調査のクロスヘアは、カーソル下のトップレベルから子ウィンドウへ降りて対象を選ぶ。このとき**降下先を、トップレベルと同一プロセスが所有するウィンドウに限定している** (`isOwnedBy()`)。
+調査のクロスヘアは、カーソル下のトップレベルから子ウィンドウへ降りて対象を選ぶ。対象は `MayuMessage_notifyName` を PostMessage して名乗らせるので、**フック DLL が入っているプロセスのウィンドウでなければ意味がない**。そこで降下先を、トップレベルと同一プロセスが所有するもの、または**フック DLL (`nyamy64.dll` / `nyamy32.dll`) を持つプロセスが所有するもの**に限定している (`canDescendInto()` / `hasHookDll()`, `target.cpp`)。判定は Toolhelp のモジュール列挙で、スナップショットが取れないプロセス (サンドボックス・昇格) は「入っていない」扱い。1 件だけキャッシュし、ドラッグ開始で捨てる。
 
-Chromium 系アプリ (Edge、VSCode/Electron、WebView2) は、**サンドボックス化された GPU プロセスが所有する `Intermediate D3D Window`** をトップレベルの子としてぶら下げる。子ウィンドウの降下は矩形の包含で判定するが、VSCode ではこのウィンドウと `Chrome_RenderWidgetHostHWND` の矩形が完全に一致するため、等号込みの判定では**後に列挙された GPU プロセス側が後勝ち**していた。
+他プロセス所有の子ウィンドウには、降りるべきものと降りてはいけないものの両方がある。
 
-GPU プロセスにはサンドボックスにより `nyamy64.dll` を注入できないので、そこへ `MayuMessage_notifyName` を送っても誰も応答せず、**エラーも出ないままログが無反応**になる。Edge で「カーソルを上下に動かすと挙動が変わる」のはこれが理由で、`Chrome_RenderWidgetHostHWND` がページ領域しか覆っていないため、その外では GPU ウィンドウが選ばれていた。
+- **降りるべき例**: WebView2 ホスト (Microsoft 365 Copilot など) は、ホストウィンドウの子として `msedgewebview2.exe` 所有の `Chrome_WidgetWin_1` をぶら下げる。ここには DLL が入っており、**フォーカスを取るのもこのウィンドウ**なので、`window` の照合対象も `&WindowIdentify` の出力もこれになる。かつて降下をプロセス境界で打ち切っていたため、調査だけがホスト側の外側ウィンドウ (`M365Copilot.exe:...:Chrome_WidgetWin_0`) を報告し、**両者が食い違っていた**。
+- **降りてはいけない例**: Chromium 系アプリ (Edge、VSCode/Electron、WebView2) は、**サンドボックス化された GPU プロセスが所有する `Intermediate D3D Window`** もトップレベルの子としてぶら下げる。サンドボックスにより DLL を注入できないので、そこへ `MayuMessage_notifyName` を送っても誰も応答せず、**エラーも出ないままログが無反応**になる。子ウィンドウの降下は矩形の包含で判定するが、VSCode ではこのウィンドウと `Chrome_RenderWidgetHostHWND` の矩形が完全に一致するため、等号込みの判定では**後に列挙された GPU プロセス側が後勝ち**する。Edge で「カーソルを上下に動かすと挙動が変わる」のはこれが理由で、`Chrome_RenderWidgetHostHWND` がページ領域しか覆っていないため、その外では GPU ウィンドウが選ばれていた。
+
+なお調査は**カーソル下**、`&WindowIdentify` は**フォーカス**を報告するので、両者の一致は原理的に保証されない (Edge のタブバーにカーソルを置けば当然違うものが出る)。上記は「同じウィンドウを指しているのに違う結果になる」ケースの話。
 
 ### nyamyd32 のライフサイクル
 
@@ -309,11 +407,20 @@ flowchart TD
     C["m_setting をアトミック更新<br>memory_order_release"]
     D["g_hookData->m_correctKanaLockHandling を更新"]
     E["全 FocusOfThread のキーマップを再検索<br>settings->m_keymaps.searchWindow()"]
-    F["m_currentFocusOfThread を globalFocus にリセット<br>m_currentKeymap を globalFocus.front() に設定"]
-    G([完了])
+    F{"globalFocus に<br>マッチするキーマップは<br>あるか"}
+    G["m_currentFocusOfThread を globalFocus にリセット<br>m_currentKeymap を globalFocus.front() に設定"]
+    H["内部エラーを出力<br>m_currentFocusOfThread / m_currentKeymap を NULL に"]
+    I["反映ログを出力<br>setting activated: N keymaps, ..."]
+    J([完了])
 
-    A --> B --> C --> D --> E --> F --> G
+    A --> B --> C --> D --> E --> F
+    F -- あり --> G --> I --> J
+    F -- なし --> H --> I --> J
 ```
+
+E は**無条件**で全件を回す。`m_currentFocusOfThread` が非 NULL のときだけ回していた時期があり、その状態は engine スレッドが最初のイベントを取り出すまで NULL のままなので、**初回ロードで再検索が丸ごと飛ぶことがあった**。Setting が無い間に来たフォーカス通知は `setFocus()` がキーマップ空のまま登録し、`setFocus()` はウィンドウが変わらない限り再訪しないため、そのスレッドは以後キーマップを持たないままになる。`checkFocusWindow()` がそれを拾うと `m_currentKeymap` が NULL になり、キーは素通し、打鍵ごとに内部エラーが出る。
+
+F の分岐は防御的なもの。Global キーマップは `Type_windowOr` × 空正規表現で必ずマッチするので、ローダーが作る Setting でここが「なし」になることはない。空リストへの `front()` が未定義動作で、しかも返る値が NULL ではないため `keyboardHandler()` のガードを素通りしてしまうので、`checkFocusWindow()` の `NO GLOBAL FOCUS` 分岐と同じ状態へ落としてある。
 
 ---
 
@@ -432,8 +539,8 @@ sync 通知は `Engine::syncNotify()` を通り、そこは `m_mutex` を取る�
 
 | 結果 | 契機 | 挙動 |
 |---|---|---|
-| `Signaled` | 対象アプリから sync 通知が返った | 正常。キーシーケンスを続行 |
-| `Timeout` | 5 秒経過 | ログに ` *FAILED*` を出してキーシーケンスを続行 |
+| `Signaled` | 対象アプリから sync 通知が返った | 正常。ログに `* synced: waited N ms, started hh:mm:ss.SSS` (Debug) を出してキーシーケンスを続行 |
+| `Timeout` | 5 秒経過 | ログに `* sync timed out: waited 5000 ms, started hh:mm:ss.SSS` (Warn) を出してキーシーケンスを続行 |
 | `Aborted` | `signalStop()` が `m_eShutdown` をシグナル | `m_isAborting` を立て、キー生成を打ち切る |
 
 `Aborted` が要る理由は終了処理にある。`~Mayu` は先に `uninstallMessageHook()` するので、
@@ -520,12 +627,16 @@ UAC の確認待ち、シェル拡張の不具合、DDE 関連付けの相手が
 | `Engine::generateKeySeqEvents()` | キーシーケンス処理。`m_isAborting` で打ち切る |
 | `Engine::generateKeyboardEvents()` | キーボードイベント生成コア。`m_adhocKeySeq` セット時はキーマップ検索をスキップし Part_all で実行。`m_isAborting` で打ち切る |
 | `Engine::beginGeneratingKeyboardEvents()` | イベント生成エントリ (再帰ガードリセット / prefix 処理 / before_key_down・after_key_up) |
-| `Engine::injectInput()` | SendInput() で Windows へ再注入 |
-| `Engine::resyncKeyStates()` | OS のキー状態と食い違った押下マークを落とす |
+| `Engine::injectInput()` | 入力イベントを `OsInput` へ渡して再注入する。E1 の擬似 MakeCode をマウスのボタンとホイールに読み替える |
+| `Engine::resyncKeyStates()` | OS のキー状態と食い違った押下マークを落とす (エンジンは押下・OS は解放) |
+| `Engine::enable()` / `foregroundChanged()` / `desktopSwitched()` / `unlocked()` | 一時停止・前面のウィンドウやデスクトップの変化・ロック解除を UI スレッドから伝える。キー状態の後始末は engine スレッドの `handleRequests()` が行う ([input-injection.md](input-injection.md) 4 章) |
+| `Engine::releaseStuckKey()` | 逆向きの食い違い (エンジンは解放・OS は押下) を直す。`handleKeyInput()` が、押下がフックを通らなかったキーに対して呼ぶ |
+| `Engine::injectRelease()` / `resendLostReleases()` | 修飾キーの解放を注入し、OS が従ったのを確認できなければ、次のキーイベントの前に送り直す |
 | `Engine::waitWhileUnlocked()` | `m_mutex` を解放して待つ (`&Sync` / `&Wait` 共通)。シャットダウンで中断 |
 | `Engine::keyboardDetour(KBDLLHOOKSTRUCT*)` | フックコールバック → キューイング |
 | `Engine::mouseDetour(WPARAM, MSLLHOOKSTRUCT*)` | マウスコールバック → 擬似キー変換 |
 | `Engine::keyboardHandler()` | キュー処理メインループ (専用スレッド) |
+| `Engine::handleKeyInput()` | キーイベント 1 件分の処理 (キーの検索からイベント生成まで) |
 | `Engine::start()` | スレッド起動・`m_eShutdown` / `m_isAborting` をリセット |
 | `Engine::signalStop()` | InputHandler 停止 + `m_eShutdown` / `m_isStopping` をシグナル |
 | `Engine::cleanupAfterStop()` | 入力キューとハンドルを解体 (全プロデューサ停止確認後) |
@@ -537,6 +648,19 @@ UAC の確認待ち、シェル拡張の不具合、DDE 関連付けの相手が
 | `Engine::setLockState()` | ロック状態を反映。同上 |
 | `Engine::setShow()` | 最大化/最小化状態を反映。同上 |
 | `Engine::syncNotify()` | sync 通知を受けて `m_eSync` をシグナル |
+
+### os_input.h / win32_input.cpp
+
+`OsInput` は、エンジンから見た OS のキーボードとマウス。`Win32Input` がその実装で、エンジンは `Win32Input` を知らない。
+
+| 関数/メソッド | 役割 |
+|-------------|------|
+| `sendKey()` / `sendVirtualKey()` | キーの押下と解放。後者は `&VK` 用 |
+| `sendButton()` / `sendWheel()` | マウスのボタンとホイール |
+| `keyState()` / `buttonState()` | OS から見て押されているか。照会できないものは `Unknown` |
+| `isOutOfReach()` | そのウィンドウが前面にある間、注入もキーボードフックも効かないか (昇格ウィンドウなど)。どのスレッドからでも呼べる |
+| `isInjectionBlocked()` | 注入が UIPI で破棄される状態か ([input-injection.md](input-injection.md) 1 章)。マウスフックのスレッド専用 |
+| `cursorPos()` / `moveCursor()` | カーソル位置の取得と移動 |
 
 ### engine.h
 

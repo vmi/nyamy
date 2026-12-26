@@ -1,0 +1,150 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="12.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!--
+    Unit tests for the engine side.  Compiles the same sources as
+    nyamy-scripter-tests minus the scripter and mruby, with tests\scripter\
+    hook_stub.cpp standing in for the hook DLL, so no OS hook is ever
+    installed.  OutDir is shared with every other project here: TargetName has
+    to stay unique or the import libraries collide (LNK1104).
+  -->
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{3F5C71A9-8E24-4D6B-BC13-9A0E5F62D847}</ProjectGuid>
+    <RootNamespace>nyamyenginetests</RootNamespace>
+    <Keyword>Win32Proj</Keyword>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="nyamy.props" />
+  </ImportGroup>
+  <ImportGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="nyamy.props" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <LinkIncremental>true</LinkIncremental>
+    <TargetName>nyamy-engine-tests</TargetName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <LinkIncremental>false</LinkIncremental>
+    <TargetName>nyamy-engine-tests</TargetName>
+  </PropertyGroup>
+  <!-- x64 Debug -->
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;HOOK_STATIC_LINK;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)..;$(ProjectDir)..\tests\engine;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <PrecompiledHeader />
+      <WarningLevel>Level3</WarningLevel>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+    </ClCompile>
+    <Link>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <SubSystem>Console</SubSystem>
+      <TargetMachine>MachineX64</TargetMachine>
+      <AdditionalDependencies>comctl32.lib;ws2_32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <!-- x64 Release -->
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_CONSOLE;HOOK_STATIC_LINK;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)..;$(ProjectDir)..\tests\engine;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <PrecompiledHeader />
+      <WarningLevel>Level3</WarningLevel>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+    </ClCompile>
+    <Link>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <SubSystem>Console</SubSystem>
+      <OptimizeReferences>true</OptimizeReferences>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <TargetMachine>MachineX64</TargetMachine>
+      <AdditionalDependencies>comctl32.lib;ws2_32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <!-- the tests -->
+    <ClCompile Include="..\tests\engine\engine_test_main.cpp" />
+    <ClCompile Include="..\tests\engine\test_setting_activation.cpp" />
+    <ClCompile Include="..\tests\engine\test_adhoc_keyseq.cpp" />
+    <ClCompile Include="..\tests\engine\test_sticky_notice.cpp" />
+    <ClCompile Include="..\tests\engine\test_log_format.cpp" />
+    <ClCompile Include="..\tests\engine\test_input_queue.cpp" />
+    <ClCompile Include="..\tests\engine\test_os_input.cpp" />
+    <ClCompile Include="..\tests\engine\test_stuck_key.cpp" />
+    <!-- no OS hook is installed from here; shared with nyamy-scripter-tests -->
+    <ClCompile Include="..\tests\scripter\hook_stub.cpp" />
+    <!-- what they test, and what it needs to link -->
+    <ClCompile Include="..\compiler_specific_func.cpp" />
+    <ClCompile Include="..\dlgeditsetting.cpp" />
+    <ClCompile Include="..\dlginvestigate.cpp" />
+    <ClCompile Include="..\dlglog.cpp" />
+    <ClCompile Include="..\dlgsetting.cpp" />
+    <ClCompile Include="..\dlgversion.cpp" />
+    <ClCompile Include="..\engine.cpp" />
+    <ClCompile Include="..\focus.cpp" />
+    <ClCompile Include="..\function.cpp" />
+    <ClCompile Include="..\inifile.cpp" />
+    <ClCompile Include="..\keyboard.cpp" />
+    <ClCompile Include="..\keymap.cpp" />
+    <ClCompile Include="..\layoutmanager.cpp" />
+    <ClCompile Include="..\log_buffer.cpp" />
+    <ClCompile Include="..\log_fold.cpp" />
+    <ClCompile Include="..\cmdline_vars.cpp" />
+    <ClCompile Include="..\log_view.cpp" />
+    <ClCompile Include="..\nyamy_paths.cpp" />
+    <ClCompile Include="..\scripter_types.cpp" />
+    <ClCompile Include="..\stringtool.cpp" />
+    <ClCompile Include="..\target.cpp" />
+    <ClCompile Include="..\vkeytable.cpp" />
+    <ClCompile Include="..\windowstool.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\tests\engine\engine_test.h" />
+    <ClInclude Include="..\tests\engine\fake_os_input.h" />
+    <ClInclude Include="..\engine.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- engine.h includes functions.h, which this generates -->
+    <ProjectReference Include="makefunc.vcxproj">
+      <Project>{33af9375-55c1-480e-93cc-52951d42858f}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

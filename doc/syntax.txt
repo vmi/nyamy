@@ -247,6 +247,7 @@
 		: <ASSIGN_MODIFIED_KEY_NAME>
 		| "$" ( <SUBST_KEYSEQ_NAME> | <KEYSEQ_NAME> )
 		| <ASSIGN_MODIFIER>* "&" <FUNCTION_NAME> <ARGUMENTS>?
+		| <ASSIGN_MODIFIER>* "@" <USER_FUNCTION_NAME> <ARGUMENTS>?
 		| "(" <SUBST_KEY_SEQUENCE> ")"
 
 	<KEY_SEQUENCE> : <ACTION>+
@@ -254,6 +255,7 @@
 		: <KEYSEQ_MODIFIED_KEY_NAME>
 		| "$" <KEYSEQ_NAME>
 		| <KEYSEQ_MODIFIER>* "&" <FUNCTION_NAME> <ARGUMENTS>?
+		| <KEYSEQ_MODIFIER>* "@" <USER_FUNCTION_NAME> <ARGUMENTS>?
 		| "(" <KEY_SEQUENCE> ")"
 	<ARGUMENTS> : "(" ( <ARGUMENT> ( "," <ARGUMENT> )* )? ")"
 	<KEYSEQ_MODIFIED_KEY_NAME> : <KEYSEQ_MODIFIER>* <ALIASED_KEY_NAME>
@@ -265,6 +267,8 @@
 	<KEYSEQ_NAME> : <string>
 	<SUBST_KEYSEQ_NAME> : <string>
 	<FUNCTION_NAME> : <string>
+	<USER_FUNCTION_NAME> : <string>	# defined by deffunc
+	# "@" NAME ( ARGS )? is the same call as "&" "ExecUserFunc" "(" NAME ( "," ARGS )? ")"
 	<ARGUMENT>
 		: <KEYMAP_NAME>
 		| "$" <KEYSEQ_NAME> | "(" <KEY_SEQUENCE> ")"

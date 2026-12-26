@@ -21,12 +21,14 @@
 #include "msgstream.h"
 #include "multithread.h"
 #include "inifile.h"
+#include "log_buffer.h"
 #include "nyamy_paths.h"
 #include "setting.h"
 #include "scripter_manager.h"
 #include "target.h"
 #include "windowstool.h"
 #include "vk2tchar.h"
+#include "win32_input.h"
 #include <process.h>
 #include <time.h>
 #include <commctrl.h>
@@ -37,6 +39,15 @@
 
 ///
 #define ID_MENUITEM_reloadBegin _APS_NEXT_COMMAND_VALUE
+
+/// window class of the tasktray window.  A second instance looks the running
+/// one up by it, so both ends have to agree on the name.
+static const wchar_t TASKTRAY_CLASS_NAME[] = L"mayuTasktray";
+
+/// posted to the tasktray window of the instance already running when a second
+/// instance gives up and exits.  i_wParam is nonzero when that second instance
+/// was launched from Startup.
+static const UINT WM_APP_duplicateInstance = WM_APP + 122;
 
 
 //~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -62,7 +73,12 @@ class Mayu
 
 	womsgstream m_log;				/** log stream (output to log
 						    dialog's edit) */
-	size_t m_logMaxChars;				/// nyamy.ini logMaxSize
+	/** Buffer the pending log text is taken into, reused so that the one
+	    handed back to the stream keeps its capacity.  UI thread only. */
+	std::wstring m_logDrainBuf;
+	/// where each unit of m_logDrainBuf ends; reused the same way
+	std::vector<LogUnit> m_logDrainUnits;
+	LogBuffer m_logBuffer;			/// the text the log holds
 #ifdef LOG_TO_FILE
 	std::wofstream m_logFile;
 #endif // LOG_TO_FILE
@@ -83,10 +99,15 @@ class Mayu
 
 	bool m_isSettingDialogOpened;			/// is setting dialog opened ?
 
+	Win32Input m_osInput;			/// what m_engine sends input through
 	Engine m_engine;				/// engine
 	std::unique_ptr<ScripterManager> m_scripter;	/// scripter subprocess manager
 
 	bool m_usingSN;		   /// using WTSRegisterSessionNotification() ?
+	HWINEVENTHOOK m_foregroundHook;		/// calls foregroundEventProc()
+	HWINEVENTHOOK m_desktopHook;			/// likewise
+	/// for foregroundEventProc(), which has no argument to pass it in
+	static inline Mayu *s_foregroundListener = NULL;
 	time_t m_startTime;				/// mayu started at ...
 
 	enum {
@@ -192,7 +213,7 @@ private:
 			.hCursor = NULL,
 			.hbrBackground = NULL,
 			.lpszMenuName = NULL,
-			.lpszClassName = L"mayuTasktray",
+			.lpszClassName = TASKTRAY_CLASS_NAME,
 		};
 		return RegisterClass(&wc);
 	}
@@ -210,15 +231,24 @@ private:
 				m_engine.setFocus(n->getHwnd(), n->m_threadId,
 								  n->m_className, n->m_titleName, false);
 
-			{
-				Acquire a(&m_log, LogLevel::Debug);
-				m_log << L"HWND:     " << std::hex
-				<< n->_m_hwnd /* always 32bit width when log outout */
-				<< std::dec << std::endl;
-				m_log << L"THREADID: " << static_cast<int>(n->m_threadId)
-				<< std::endl;
-			}
-			Acquire a(&m_log, (n->m_type == Notify::Type_name) ? LogLevel::Info : LogLevel::Debug);
+			// An answer to &WindowIdentify or the investigate dialog is what
+			// the user asked for; a change of focus is routine.  One level for
+			// the whole report, or the filter leaves half of it behind.
+			const LogLevel level = (n->m_type == Notify::Type_name)
+								   ? LogLevel::Info : LogLevel::Debug;
+			LogBlock block(m_log, level);
+			Acquire a(&m_log, level);
+			// what the user asked to see is shown in full every time; a
+			// routine notification may be folded like anything else
+			if (n->m_type == Notify::Type_name)
+				m_log.passThrough();
+			m_log << ((n->m_type == Notify::Type_name)
+					  ? L"WindowInfo" : L"FocusNotify") << std::endl;
+			m_log << L"HWND:     " << std::hex
+			<< n->_m_hwnd /* always 32bit width when log outout */
+			<< std::dec << std::endl;
+			m_log << L"THREADID: " << static_cast<int>(n->m_threadId)
+			<< std::endl;
 			m_log << L"CLASS:    " << n->m_className << std::endl;
 			m_log << L"TITLE:   \"" << n->m_titleName << L"\"" << std::endl;
 
@@ -251,8 +281,6 @@ private:
 			<< rc.left << L", " << rc.top << L") / ("
 			<< rcWidth(&rc) << L"x" << rcHeight(&rc) << L")"
 			<< std::endl;
-
-			m_log << std::endl;
 			break;
 		}
 
@@ -333,6 +361,20 @@ private:
 		}
 		}
 		return true;
+	}
+
+	/// a window has come to the foreground, or another desktop to the screen.
+	/// Called on the UI thread
+	static void CALLBACK
+	foregroundEventProc(HWINEVENTHOOK, DWORD i_event, HWND i_hwnd, LONG, LONG,
+						DWORD, DWORD) {
+		if (!s_foregroundListener)
+			return;
+		Engine &engine = s_foregroundListener->m_engine;
+		if (i_event == EVENT_SYSTEM_DESKTOPSWITCH)
+			engine.desktopSwitched(GetForegroundWindow());
+		else if (i_hwnd)
+			engine.foregroundChanged(i_hwnd);
 	}
 
 	/// window procedure for tasktray
@@ -416,24 +458,53 @@ private:
 				}
 					//case WTS_SESSION_REMOTE_CONTROL: m = "WTS_SESSION_REMOTE_CONTROL"; break;
 				}
+				// This one was writing to the log without holding it, which
+				// let it interleave with another thread's message and race on
+				// the pending text.  Info is the level it had in practice:
+				// release() leaves m_msgLevel there.
+				Acquire a(&This->m_log, LogLevel::Info);
+				// kept as it is: when each change came is the point of it
+				This->m_log.passThrough();
 				This->m_log << L"WM_WTSESSION_CHANGE("
 				<< i_wParam << ", " << i_lParam << "): "
 				<< m << std::endl;
 				return TRUE;
 			}
+
+			case WM_APP_duplicateInstance: {
+				// A second instance found us and left.  Say so, or the only
+				// trace of a NYamy that never appeared is its absence.
+				Acquire a(&This->m_log, LogLevel::Info);
+				This->m_log << L"another NYamy was started"
+				<< (i_wParam ? L" from Startup" : L"")
+				<< L" and exited: this instance keeps running." << std::endl;
+				return 0;
+			}
+
 			case WM_APP_msgStreamNotify: {
 				womsgstream::StreamBuf *log =
 					reinterpret_cast<womsgstream::StreamBuf *>(i_lParam);
-				const std::wstring &str = log->acquireString();
+				// Take the text and drop the lock before touching the edit
+				// control.  Appending there is by far the most expensive thing
+				// on the log path and grows with how much the control already
+				// holds; holding the log's lock across it made every writer -
+				// the keyboard handler thread above all - wait for the whole
+				// of it.
+				//
+				// m_logDrainBuf is a member rather than a local so that the
+				// buffer handed back to the stream keeps its capacity.  It is
+				// safe to reuse it across calls because nothing below pumps
+				// messages: the edit control is on this thread, so its
+				// notifications are direct calls and cannot re-enter here.
+				log->takeString(&This->m_logDrainBuf, &This->m_logDrainUnits);
+				const std::wstring &str = This->m_logDrainBuf;
 #ifdef LOG_TO_FILE
 				This->m_logFile << str << std::flush;
 #endif // LOG_TO_FILE
-				// Appending to the edit control is by far the most expensive
-				// thing on the log path, and the cost grows with how much the
-				// control already holds, so the buffer is kept modest.
-				editInsertTextAtLast(GetDlgItem(This->m_hwndLog, IDC_EDIT_log),
-									 str, This->m_logMaxChars);
-				log->releaseString();
+				// Keep the text, folding repeats as it goes in.  The log dialog
+				// shows it on a timer of its own, and only while it is on
+				// screen, so nothing here touches a window.
+				This->m_logBuffer.add(str, This->m_logDrainUnits);
 				return 0;
 			}
 
@@ -563,16 +634,22 @@ private:
 						BYTE keys[256];
 						ret = GetKeyboardState(keys);
 						if (ret == 0) {
-							This->m_log << L"Check Keystate Failed(%d)"
-							<< GetLastError() << std::endl;
+							Acquire a(&This->m_log, LogLevel::Error);
+							This->m_log.passThrough();
+							This->m_log << L"Check Keystate Failed("
+							<< GetLastError() << L")" << std::endl;
 						} else {
-							This->m_log << L"Check Keystate: " << std::endl;
+							LogBlock block(This->m_log, LogLevel::Info);
+							Acquire a(&This->m_log, LogLevel::Info);
+							// asked for, so shown in full every time rather than folded
+							This->m_log.passThrough();
+							This->m_log << L"Check Keystate" << std::endl;
 							for (int i = 0; i < 0xff; i++) {
 								USHORT asyncKey;
 								asyncKey = GetAsyncKeyState(i);
 								This->m_log << std::hex;
 								if (asyncKey & 0x8000) {
-									This->m_log << L"  " << VK2WCHAR[i]
+									This->m_log << VK2WCHAR[i]
 									<< L"(0x" << i << L"): pressed!"
 									<< std::endl;
 								}
@@ -583,14 +660,13 @@ private:
 										i == 0x91    // VK_SCROLL
 								   ) {
 									if (keys[i] & 1) {
-										This->m_log << L"  " << VK2WCHAR[i]
+										This->m_log << VK2WCHAR[i]
 										<< L"(0x" << i << L"): locked!"
 										<< std::endl;
 									}
 								}
 								This->m_log << std::dec;
 							}
-							This->m_log << std::endl;
 						}
 						break;
 					}
@@ -683,6 +759,12 @@ private:
 			case WM_APP_dlglogNotify: {
 				switch (i_wParam) {
 				case DlgLogNotify_logCleared:
+					// Clearing the log is what separates one measurement
+					// scenario from the next, so it is where the profile is
+					// written out and started over.  Does nothing unless
+					// NYAMY_LOG_PROFILE is defined; see log_profile.h.
+					LOG_PROFILE_REPORT(L"log cleared");
+					This->m_logBuffer.clear();
 					This->showBanner(true);
 					break;
 				case DlgLogNotify_thresholdChanged:
@@ -703,6 +785,7 @@ private:
 				break;
 
 			case WM_DESTROY:
+				LOG_PROFILE_REPORT(L"exit");
 				if (This->m_usingSN) {
 					wtsUnRegisterSessionNotification(i_hwnd);
 					This->m_usingSN = false;
@@ -791,7 +874,7 @@ private:
 		}
 
 		if (!m_scripter) {
-			m_scripter = std::make_unique<ScripterManager>(&m_log, &m_log, m_hwndTaskTray);
+			m_scripter = std::make_unique<ScripterManager>(&m_log, m_hwndTaskTray);
 			m_scripter->setExecKeySeqCallback([this](AdHocKeySeq item) {
 				m_engine.scheduleAdHocKeySeq(std::move(item));
 			});
@@ -885,6 +968,8 @@ private:
 		CHECK_TRUE( GetModuleFileName(g_hInst, modulebuf,
 									  NUMBER_OF(modulebuf)) );
 		Acquire a(&m_log, LogLevel::Info);
+		// the start of the log, or of what follows a clear: never folded
+		m_log.passThrough();
 		m_log << loadString(IDS_mayu) << L" " WIDEN(VERSION);
 #ifndef NDEBUG
 		m_log << L" (DEBUG)";
@@ -1056,6 +1141,16 @@ exit:
 		return err;
 	}
 
+	/** How much text the log keeps.  Read here rather than in the constructor
+	    body because m_logBuffer takes its one and only allocation at
+	    construction. */
+	static size_t readLogMaxChars() {
+		int chars;
+		IniFile().read(L"logMaxSize", &chars,
+					   static_cast<int>(kLogEditMaxChars));
+		return (0 < chars) ? static_cast<size_t>(chars) : kLogEditMaxChars;
+	}
+
 public:
 	///
 	Mayu(HANDLE i_mutex)
@@ -1070,12 +1165,8 @@ public:
 			m_log(WM_APP_msgStreamNotify),
 			m_isSettingDialogOpened(false),
 			m_sessionState(0),
-			m_engine(m_log) {
-		int logMaxSize;
-		IniFile().read(L"logMaxSize", &logMaxSize,
-					   static_cast<int>(kLogEditMaxChars));
-		m_logMaxChars = (0 < logMaxSize) ?
-			static_cast<size_t>(logMaxSize) : kLogEditMaxChars;
+			m_logBuffer(readLogMaxChars()),
+			m_engine(m_log, m_osInput) {
 
 		// addSessionId(): mailslot names live in \Device\Mailslot, which has
 		// no per session split of its own, so without it a second logged on
@@ -1101,7 +1192,7 @@ public:
 
 		// create windows, dialogs
 		wstringi title = loadString(IDS_mayu);
-		m_hwndTaskTray = CreateWindow(L"mayuTasktray", title.c_str(),
+		m_hwndTaskTray = CreateWindow(TASKTRAY_CLASS_NAME, title.c_str(),
 									  WS_OVERLAPPEDWINDOW,
 									  CW_USEDEFAULT, CW_USEDEFAULT,
 									  CW_USEDEFAULT, CW_USEDEFAULT,
@@ -1115,6 +1206,7 @@ public:
 
 		DlgLogData dld = {
 			.m_log = &m_log,
+			.m_logBuffer = &m_logBuffer,
 			.m_hwndTaskTray = m_hwndTaskTray,
 		};
 		m_hwndLog =
@@ -1157,6 +1249,22 @@ public:
 		// start keyboard handler thread
 		m_engine.setAssociatedWndow(m_hwndTaskTray);
 		m_engine.start();
+
+		// The hook DLL reports the focus only of processes it could get into,
+		// so nothing comes from it about a more privileged window.  This does.
+		s_foregroundListener = this;
+		m_foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND,
+										   EVENT_SYSTEM_FOREGROUND, NULL,
+										   foregroundEventProc, 0, 0,
+										   WINEVENT_OUTOFCONTEXT);
+		m_desktopHook = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH,
+										EVENT_SYSTEM_DESKTOPSWITCH, NULL,
+										foregroundEventProc, 0, 0,
+										WINEVENT_OUTOFCONTEXT);
+		if (!m_foregroundHook || !m_desktopHook) {
+			Acquire a(&m_log, LogLevel::Error);
+			m_log << L"error: cannot watch the foreground window" << std::endl;
+		}
 
 		// show tasktray icon.  Sized for the system DPI rather than for our own
 		// hidden window: the icon is drawn by the notification area, not by us,
@@ -1234,6 +1342,11 @@ public:
 
 	///
 	~Mayu() {
+		if (m_foregroundHook)
+			UnhookWinEvent(m_foregroundHook);
+		if (m_desktopHook)
+			UnhookWinEvent(m_desktopHook);
+		s_foregroundListener = NULL;
 		// stop notify from mayu.dll
 		g_hookData->setHwndTaskTray(NULL);
 		CHECK_FALSE( uninstallMessageHook() );
@@ -1319,6 +1432,8 @@ public:
 		if (std::wstring warning = warnUnexpectedDpiAwareness();
 				!warning.empty()) {
 			Acquire a(&m_log, LogLevel::Warn);
+			// part of the start of the log, like the banner
+			m_log.passThrough();
 			m_log << warning << std::endl;
 		}
 		load();
@@ -1398,6 +1513,14 @@ int WINAPI wWinMain(_In_ HINSTANCE i_hInstance, _In_opt_ HINSTANCE /* i_hPrevIns
 	};
 	CHECK_TRUE( InitCommonControlsEx(&icc) );
 
+	// A Startup launch races with a manual one: on a slow login the shortcut
+	// can fire long after the user gave up waiting and started NYamy by hand.
+	// Losing that race is not an error worth a modal box nobody asked for.
+	bool isFromStartup = false;
+	for (int i = 1; i < __argc; ++ i)
+		if (_wcsicmp(__wargv[i], L"--startup") == 0)
+			isFromStartup = true;
+
 	// is another mayu running ?
 	// CreateMutex() hands back a valid handle for a mutex that already
 	// exists, so an existing instance shows in GetLastError(), never in the
@@ -1408,10 +1531,11 @@ int WINAPI wWinMain(_In_ HINSTANCE i_hInstance, _In_opt_ HINSTANCE /* i_hPrevIns
 							   MUTEX_MAYU_EXCLUSIVE_RUNNING);
 	DWORD mutexError = GetLastError();	// before anything overwrites it
 	if (mutex == nullptr || mutexError == ERROR_ALREADY_EXISTS) {
+		bool isAlreadyRunning = (mutexError == ERROR_ALREADY_EXISTS ||
+								 mutexError == ERROR_ACCESS_DENIED);
 		std::wstring title = loadString(IDS_mayu);
 		std::wstring text;
-		if (mutexError == ERROR_ALREADY_EXISTS ||
-				mutexError == ERROR_ACCESS_DENIED) {
+		if (isAlreadyRunning) {
 			// another mayu already running
 			text = loadString(IDS_mayuAlreadyExists);
 		}
@@ -1421,16 +1545,27 @@ int WINAPI wWinMain(_In_ HINSTANCE i_hInstance, _In_opt_ HINSTANCE /* i_hPrevIns
 			std::swprintf(buf, NUMBER_OF(buf), loadString(IDS_unexpectedError).c_str(), mutexError);
 			text = buf;
 		}
-		if (g_hookData) {
+		// g_hookData is not ours to read here - it is mapped by initialize(),
+		// which an instance that stops at this point never reaches - so the
+		// running instance has to be found the way anyone else would find it
+		HWND hwndTaskTray = FindWindow(TASKTRAY_CLASS_NAME, NULL);
+		if (hwndTaskTray) {
 			UINT WM_TaskbarRestart = RegisterWindowMessage(L"TaskbarCreated");
-			PostMessage(g_hookData->getHwndTaskTray(),
-						WM_TaskbarRestart, 0, 0);
+			PostMessage(hwndTaskTray, WM_TaskbarRestart, 0, 0);
+			if (isAlreadyRunning)
+				PostMessage(hwndTaskTray, WM_APP_duplicateInstance,
+							isFromStartup, 0);
 		}
-		MessageBox((HWND)NULL, text.c_str(), title.c_str(), MB_OK | MB_ICONSTOP);
 		// we do not own it: closing only drops our reference, the running
 		// instance keeps the mutex alive
 		if (mutex)
 			CloseHandle(mutex);
+		// nothing went wrong - NYamy is running, which is all Startup wanted.
+		// Anything other than a running instance still deserves the dialog:
+		// swallowing it would leave no sign that NYamy failed to start.
+		if (isFromStartup && isAlreadyRunning)
+			return 0;
+		MessageBox((HWND)NULL, text.c_str(), title.c_str(), MB_OK | MB_ICONSTOP);
 		return 1;
 	}
 

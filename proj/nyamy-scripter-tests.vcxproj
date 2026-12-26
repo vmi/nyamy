@@ -121,6 +121,10 @@
     <ClCompile Include="..\inifile.cpp" />
     <ClCompile Include="..\nyamy_paths.cpp" />
     <ClCompile Include="..\layoutmanager.cpp" />
+    <ClCompile Include="..\log_buffer.cpp" />
+    <ClCompile Include="..\log_fold.cpp" />
+    <ClCompile Include="..\cmdline_vars.cpp" />
+    <ClCompile Include="..\log_view.cpp" />
     <ClCompile Include="..\setting_builder.cpp" />
     <ClCompile Include="..\stringtool.cpp" />
     <ClCompile Include="..\target.cpp" />
@@ -135,6 +139,12 @@
     <!-- ys_* C API (ys_start, ys_define_symbol, ...) -->
     <ProjectReference Include="nyamy-scripter-dll.vcxproj">
       <Project>{9dbbc740-68e1-4cd7-9b40-ff3f002e1115}</Project>
+    </ProjectReference>
+    <!-- engine.h includes functions.h, which this generates.  Without the
+         edge a parallel rebuild can reach engine.cpp before it exists. -->
+    <ProjectReference Include="makefunc.vcxproj">
+      <Project>{33af9375-55c1-480e-93cc-52951d42858f}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
   </ItemGroup>
   <ItemDefinitionGroup>

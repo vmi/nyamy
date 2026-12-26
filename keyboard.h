@@ -44,7 +44,8 @@ public:
 	    scan code information defined above. */
 	USHORT Flags;
 
-	///
+	/// the virtual key, as the low level keyboard hook was given it; 0 for the
+	/// mouse
 	USHORT Reserved;
 
 	/** Device-specific additional information for the event. */
@@ -106,6 +107,8 @@ public:
 	bool m_isPressedOnWin32;
 	/// if this key pressed by assign
 	bool m_isPressedByAssign;
+	/// the virtual key it was last pressed as, or 0
+	BYTE m_vkey;
 
 private:
 	/// key name
@@ -121,6 +124,7 @@ public:
 			: m_isPressed(false),
 			m_isPressedOnWin32(false),
 			m_isPressedByAssign(false),
+			m_vkey(0),
 			m_scanCodesSize(0) { }
 
 	/// for Event::* only
@@ -128,6 +132,7 @@ public:
 			: m_isPressed(false),
 			m_isPressedOnWin32(false),
 			m_isPressedByAssign(false),
+			m_vkey(0),
 			m_scanCodesSize(0) {
 		addName(i_name);
 		addScanCode(ScanCode());
@@ -500,6 +505,15 @@ public:
 	/// get key iterator
 	KeyIterator getKeyIterator() {
 		return KeyIterator(&m_hashedKeys[0], HASHED_KEYS_SIZE);
+	}
+
+	/// how many keys are defined ?  The keys are spread over a hash, so this
+	/// walks them; call it once per setting, not per key event
+	size_t countKeys() const {
+		size_t n = 0;
+		for (size_t i = 0; i < HASHED_KEYS_SIZE; ++ i)
+			n += m_hashedKeys[i].size();
+		return n;
 	}
 
 	/// get aliases (for enumeration)

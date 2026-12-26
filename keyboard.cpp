@@ -33,6 +33,7 @@ Key &Key::initialize()
 	m_isPressed = false;
 	m_isPressedOnWin32 = false;
 	m_isPressedByAssign = false;
+	m_vkey = 0;
 	m_scanCodesSize = 0;
 	return *this;
 }

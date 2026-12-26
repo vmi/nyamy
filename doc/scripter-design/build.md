@@ -10,9 +10,13 @@ proj/
   nyamy64dll.vcxproj             — nyamy64.dll (64bit フック DLL)
   nyamy-scripter-dll.vcxproj     — nyamy-scripter.dll (公開 C API + .mayu コンパイラ, DynamicLibrary)
   nyamy-scripter.vcxproj         — nyamy-scripter.exe (mruby 内蔵 EXE, 上記 DLL を ProjectReference)
-  makefunc.vcxproj              — ビルド時コード生成
-  distrib.vcxproj               — 配布パッケージ作成
+  makefunc.vcxproj               — ビルド時コード生成 (functions.h)
+  makedoc.vcxproj                — マニュアルの HTML 生成
+  distrib.vcxproj                — 配布パッケージ作成
   nyamyd32.vcxproj               — 32bit アプリへの nyamy32.dll フック注入用
+  nyamy-tests.vcxproj            — 単体テスト (tests/core)
+  nyamy-engine-tests.vcxproj     — 単体テスト (tests/engine)
+  nyamy-scripter-tests.vcxproj   — 結合テスト (tests/scripter)
 ```
 
 ---
@@ -20,7 +24,7 @@ proj/
 ## DLL / EXE の関係
 
 `nyamy-scripter.dll` が公開 C API (`nys_*`) と .mayu コンパイラ本体を持つ。
-`nyamy-scripter.exe` は `mruby_main.cpp` / `mruby_binding.cpp` のみをコンパイルした
+`nyamy-scripter.exe` は `mruby_main.cpp` / `mruby_binding.cpp` / `cli_options.cpp` のみをコンパイルした
 薄いラッパーで、`<ProjectReference>` で DLL を参照して C API を import する。
 そのため EXE の実行には `nyamy-scripter.dll` が必須
 (`tools/makedistrib.ps1` の `$files` に列挙されており配布パッケージに同梱される)。

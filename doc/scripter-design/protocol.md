@@ -40,15 +40,19 @@ swprintf_s(ctrlVal, L"%llu", (unsigned long long)(uintptr_t)hCtrlRead);
 swprintf_s(cmdVal,  L"%llu", (unsigned long long)(uintptr_t)hDataWrite);
 // NYS_CTRL=ctrlVal, NYS_CMD=cmdVal を先頭に持つ環境ブロックを構築 (既存 env をマージ)
 
-// コマンドライン (ハンドル引数なし)
-swprintf_s(cmdLine, L"\"%s\"", scripterPath.c_str());
+// コマンドライン (ハンドル引数なし)。nyamy.ini の cmdLine が空なら既定値、
+// 指定があれば ${...} を展開してそれを使う。${__SETTING_FILE__} は読み込む設定
+// ファイル (nyamy-integration.md の「nyamy.ini の cmdLine と環境変数」)
+cmdLineStr = L"\"" + NYamyPaths::root() + L"\\nyamy-scripter.exe\" \"" + settingFile + L"\"";
 
 // stdin=NUL, stdout+stderr=msgパイプ
+si.dwFlags    = STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK;
 si.hStdInput  = hNul;
 si.hStdOutput = hMsgWrite;
 si.hStdError  = hMsgWrite;  // 同じパイプにマージ
 
-CreateProcess(NULL, cmdLine, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT, envBlock, NULL, &si, &pi);
+CreateProcess(NULL, cmdLine, NULL, NULL, TRUE,
+              CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, envBlock, NULL, &si, &pi);
 ```
 
 scripter 側 (`nys_start()` 内) の処理:
@@ -61,8 +65,9 @@ HANDLE hCtrlRead  = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(wcstoull(buf
 GetEnvironmentVariableW(L"NYS_CMD", buf, 32);
 HANDLE hDataWrite = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(wcstoull(buf, nullptr, 10)));
 
-// stderr を UTF-16 に設定 (wcerr 経由のログを nyamy が wchar_t 単位で読む)
-_setmode(_fileno(stderr), _O_U16TEXT);
+// stdout / stderr はバイナリ。ログは logLine() が UTF-8 で書く (msg パイプ参照)
+_setmode(_fileno(stdout), _O_BINARY);
+_setmode(_fileno(stderr), _O_BINARY);
 
 // 継承ハンドルを streambuf でラップ
 PipeReadStreambuf  ctrlBuf(hCtrlRead);
@@ -191,18 +196,11 @@ ctrl スレッドが立つ前に固まったプロセス、エラーダイアロ
 段 2 の猶予は `nys_set_quit_timeout()` で設定する。既定は 0 (無効 = 無期限に待つ)
 で、プロセス内ホスト (テストハーネス) が道連れにされないようにしてある。
 
-### 将来の変更 (未実装、プロセス再起動方式)
+### シンボルの渡し方
 
-プロセス再起動方式では、シンボルは argv (`-D` フラグ) で渡すため `Start (0x01)` が不要になる。
-`ExecUserFunc (0x02)` と `Quit (0xFF)` のみ残る。
+設定の再読み込みはプロセス再起動方式で実装済みだが、シンボルは引き続き `Start (0x01)` で渡す。scripter の `-D` オプション (`nys_add_default_symbol()`) は、Start が運ぶシンボルに上乗せするもので、Start を置き換えるものではない。
 
-| コマンド | 現在 | 将来 |
-|---------|------|------|
-| Start | 0x01 (シンボルセット送信) | **廃止** (シンボルは argv で渡す) |
-| ExecUserFunc | 0x02 | 0x02 (変更なし) |
-| Quit | 0xFF | 0xFF (変更なし) |
-
-#### TriggerInfo バイナリレイアウト
+### TriggerInfo バイナリレイアウト
 
 `TriggerInfo` のバイナリシリアライズ形式は `ctrl_stream_writer.cpp` / `ctrl_stream_reader.cpp` を参照。
 
@@ -216,7 +214,7 @@ CmdStream のコマンドは用途で 2 系統に分かれる (ID 定義は下�
 
 | 系統 | コマンド | 用途 |
 |------|---------|------|
-| 設定構築 | `Reset` / `RegKeySeq` / `Def*` / `BeginKeymap` / `Assign*` / `Commit` | on_load_setting で構築した設定を Engine へ送出 |
+| 設定構築 | `Reset` / `RegKeySeq` / `Def*` / `Assign*` / `EndKeymap` / `Commit` | on_load_setting で構築した設定を Engine へ送出 |
 | ランタイム | `ExecKeySeq` (0x02) | `nys_exec_keyseq` による adhoc キーシーケンス実行要求 |
 
 **設定定義ブロック**: 設定構築コマンドは `Reset` (0xFE) で開始し `Commit` (0xFF) で
@@ -241,21 +239,27 @@ enum class CmdId : uint8_t {
     DefSubst    = 0x14,
     DefOption   = 0x15,
     DefSymbol   = 0x16,
-    BeginKeymap = 0x20,
+    DefKeymap   = 0x20,
     AssignKey   = 0x21,
     AssignEvent = 0x23,
     AssignMod   = 0x24,
     // 0x22 は将来の Assign* 用に空けてある
-    PushKeymap  = 0x25,
-    PopKeymap   = 0x26,
+    EndKeymap   = 0x25,
+    // 0x26 は空き
     Reset       = 0xFE,
     Commit      = 0xFF,
 };
 ```
 
-`PushKeymap` / `PopKeymap` はペイロードを持たず、キーマップのスコープを囲む。`PushKeymap` は現在のキーマップを退避し、`PopKeymap` はそれを戻す。消費側はスタックで保持し、`Reset` でクリアする。対応しない `PopKeymap` はエラーログのみで無視する。
+`DefKeymap` は先頭に `scope` (`CmdKeymapScope`、U8) を持ち、キーマップの宣言とは別に、以後の割り当ての行き先 (現在のキーマップ) をどうするかを指定する。
 
-ブロック付きの `keymap` / `window` (Ruby DSL) だけがこの 2 つを送出する。ブロック無しの形式と `.mayu` コンパイラは送出せず、従来どおり次の `BeginKeymap` まで有効なままになる。この 2 つを一切送らない実装も従来どおり動作する。
+| scope | 値 | 現在のキーマップ | 送出元 |
+|---|---|---|---|
+| `Declare` | 0 | 動かさない (宣言だけ) | ブロック無しの `keymap` / `window` (Ruby DSL) |
+| `Enter` | 1 | このキーマップにする。戻らない | `.mayu` コンパイラ |
+| `Block` | 2 | 今のキーマップを退避して、このキーマップにする | ブロック付きの `keymap` / `window` (Ruby DSL) |
+
+`EndKeymap` はペイロードを持たず、直近の `Block` の `DefKeymap` を閉じて、退避したキーマップに戻す。ブロックの後に書いた割り当てが、ブロックのキーマップに吸い込まれないようにするためのもの。消費側は退避先をスタックで保持し、`Reset` でクリアする。対応しない `EndKeymap` はエラーログを出して無視する。
 
 ---
 

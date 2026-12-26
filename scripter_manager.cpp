@@ -5,6 +5,7 @@
 #include "misc.h"
 
 #include "scripter_manager.h"
+#include "cmdline_vars.h"
 #include "cmd_processor.h"
 #include "cmd_stream_reader.h"
 #include "pipe_streambuf.h"
@@ -65,10 +66,8 @@ void ScripterManager::clearPendingSetting()
 // ScripterManager
 //=============================================================================
 
-ScripterManager::ScripterManager(SyncObject *i_soLog, std::wostream *i_log,
-                                 HWND i_hwndNotify)
-	: m_soLog(i_soLog)
-	, m_log(i_log)
+ScripterManager::ScripterManager(womsgstream *i_log, HWND i_hwndNotify)
+	: m_log(i_log)
 	, m_hwndNotify(i_hwndNotify)
 	, m_hCtrlWrite(INVALID_HANDLE_VALUE)
 	, m_hDataRead(INVALID_HANDLE_VALUE)
@@ -115,7 +114,7 @@ void ScripterManager::sendQuit()
 			if (m_ctrlStreambuf && m_ctrlStreambuf->wasBlocked()) {
 				m_ctrlStreambuf->clearBlocked();
 				if (m_log) {
-					Acquire a(m_soLog, LogLevel::Warn);
+					Acquire a(m_log, LogLevel::Warn);
 					*m_log << L"ScripterManager: ctrl pipe full; Quit not "
 					          L"delivered (closing the pipe still signals it)"
 					       << std::endl;
@@ -160,7 +159,7 @@ void ScripterManager::forceStop(DWORD i_graceMillisec)
 	// held alive by an error dialog.  Kill it rather than let it outlive nyamy.
 	if (m_hScripterProcess) {
 		if (m_log) {
-			Acquire a(m_soLog, LogLevel::Warn);
+			Acquire a(m_log, LogLevel::Warn);
 			*m_log << L"ScripterManager: scripter did not exit; terminating."
 			       << std::endl;
 		}
@@ -253,50 +252,30 @@ static std::wstring homeDirectory()
 }
 
 
-// Expand ${VAR} placeholders in s from the environment.
+// The environment ${VAR} in the ini is expanded from.
 // NYAMY_ROOT / NYAMY_HOME / NYAMY_CONFIG need no special case: NYamyPaths has
 // published them to this process' environment already.  HOME does: it is not in
-// the environment, so it is answered from homeDirectory() instead.
-// Unknown vars expand to nothing and are appended to *unknownVars if provided.
-// After each expansion, if the result ends with '\' and the next input char is also '\',
-// one backslash is consumed to prevent double separators.
-static std::wstring expandVars(const std::wstring &s,
-                               std::vector<std::wstring> *unknownVars = nullptr)
+// the environment, so it is answered from homeDirectory() instead - the value
+// the scripter's environment block is given.  A variable that is set but empty
+// expands to nothing without a warning.
+static bool lookUpEnv(const std::wstring &i_name, std::wstring *o_value)
 {
-	std::wstring result;
-	result.reserve(s.size());
-	for (size_t i = 0; i < s.size(); ) {
-		if (s[i] == L'$' && i + 1 < s.size() && s[i + 1] == L'{') {
-			size_t end = s.find(L'}', i + 2);
-			if (end == std::wstring::npos) { result += s[i++]; continue; }
-			std::wstring name = s.substr(i + 2, end - i - 2);
-			{
-				wchar_t buf[2048];
-				DWORD len = GetEnvironmentVariableW(name.c_str(), buf, 2048);
-				std::wstring home;
-				if (len == 0 && name == L"HOME")
-					home = homeDirectory();
-				if (len > 0 && len < 2048) {
-					result.append(buf, len);
-				} else if (!home.empty()) {
-					result.append(home);
-				} else {
-					// Expands to nothing, the way a shell treats an unset
-					// variable.  Leaving ${NAME} in place put the literal text
-					// on the command line, where it ended up as an argument to
-					// the script.
-					if (unknownVars) unknownVars->push_back(name);
-				}
-			}
-			i = end + 1;
-			// Prevent double backslash when expansion ends with '\' and next char is also '\'.
-			if (!result.empty() && result.back() == L'\\' && i < s.size() && s[i] == L'\\')
-				++i;
-		} else {
-			result += s[i++];
-		}
+	if (i_name == L"HOME") {
+		*o_value = homeDirectory();
+		return !o_value->empty();
 	}
-	return result;
+	// With no buffer, the size needed, the terminating NUL included; 0 if the
+	// variable is not set.
+	DWORD size = GetEnvironmentVariableW(i_name.c_str(), NULL, 0);
+	if (size == 0)
+		return false;
+	std::wstring buf(size, L'\0');
+	DWORD len = GetEnvironmentVariableW(i_name.c_str(), buf.data(), size);
+	if (size <= len)
+		return false;	// it grew in between
+	buf.resize(len);
+	*o_value = buf;
+	return true;
 }
 
 
@@ -393,6 +372,42 @@ bool ScripterManager::launchScripter(const wstringi &configName,
 		m_quitSent = false;
 	}
 
+	// The ini value "cmdLine", if present, is the FULL command line
+	// (executable plus arguments) used to launch the scripter, so that any
+	// program speaking the scripter protocol can be substituted.  When absent,
+	// fall back to nyamy-scripter.exe next to nyamy.exe.  The script argument
+	// belongs on the command line either way: the scripter has no default
+	// script of its own and exits with a usage message without one.  It is
+	// ${__SETTING_FILE__}: the file name of the menu item, or the ini value
+	// "defaultSettingFile", or dot.mayu.rb - the top-level sample that ships
+	// next to nyamy.exe, which a copy in the config directory takes the place
+	// of.  Built before the pipes, so that a command line that cannot be used
+	// leaves nothing to clean up.
+	std::wstring iniCmdLine, defaultSettingFile;
+	{
+		IniFile ini;
+		ini.read(L"cmdLine", &iniCmdLine);
+		ini.read(L"defaultSettingFile", &defaultSettingFile);
+	}
+	const ScripterCmdLine built =
+		buildScripterCmdLine(iniCmdLine, configPath, defaultSettingFile,
+							 NYamyPaths::root(), lookUpEnv);
+	if (m_log) {
+		for (const std::wstring &w : built.m_warnings) {
+			Acquire a(m_log, LogLevel::Warn);
+			*m_log << w << std::endl;
+		}
+	}
+	if (built.m_cmdLine.empty()) {
+		if (m_log) {
+			Acquire a(m_log, LogLevel::Error);
+			*m_log << L"ScripterManager: not started: " << built.m_error
+			       << std::endl;
+		}
+		return false;
+	}
+	const std::wstring &cmdLineStr = built.m_cmdLine;
+
 	// ctrl pipe:  nyamy (write) -> scripter (read) via inherited handle in NYS_CTRL env var
 	HANDLE hCtrlRead  = INVALID_HANDLE_VALUE;
 	// data pipe:  scripter (write) -> nyamy (read) via inherited handle in NYS_CMD env var
@@ -414,7 +429,7 @@ bool ScripterManager::launchScripter(const wstringi &configName,
 	    !createNamedPipePair(true,  kDataPipeBufSize, &m_hDataRead,  &hDataWrite) ||
 	    !createNamedPipePair(true,  kMsgPipeBufSize,  &m_hMsgRead,   &hMsgWrite)) {
 		if (m_log) {
-			Acquire a(m_soLog, LogLevel::Error);
+			Acquire a(m_log, LogLevel::Error);
 			*m_log << L"ScripterManager: cannot create pipes" << std::endl;
 		}
 		closePipeHandle(&hNul);
@@ -425,32 +440,6 @@ bool ScripterManager::launchScripter(const wstringi &configName,
 		closePipeHandle(&m_hDataRead);
 		closePipeHandle(&m_hMsgRead);
 		return false;
-	}
-
-	// The ini value "cmdLine", if present, is the FULL command line
-	// (executable plus arguments) used to launch the scripter, so that any
-	// program speaking the scripter protocol can be substituted.  When absent,
-	// fall back to nyamy-scripter.exe next to nyamy.exe.  The script argument
-	// belongs on the command line either way: the scripter has no default
-	// script of its own and exits with a usage message without one.
-	wstringi iniCmdLine;
-	{
-		IniFile ini;
-		ini.read(L"cmdLine", &iniCmdLine);
-	}
-
-	std::wstring cmdLineStr;
-	if (!iniCmdLine.empty()) {
-		std::vector<std::wstring> unknownVars;
-		cmdLineStr = expandVars(iniCmdLine, &unknownVars);
-		for (const auto &uv : unknownVars) {
-			if (m_log) {
-				Acquire a(m_soLog, LogLevel::Warn);
-				*m_log << L"cmdLine: unknown variable: ${" << uv << L"}" << std::endl;
-			}
-		}
-	} else {
-		cmdLineStr = L"\"" + NYamyPaths::root() + L"\\nyamy-scripter.exe\" .mayu.rb";
 	}
 
 	// build an environment block that includes NYS_CTRL and NYS_CMD
@@ -534,7 +523,7 @@ bool ScripterManager::launchScripter(const wstringi &configName,
 
 	if (!result) {
 		if (m_log) {
-			Acquire a(m_soLog, LogLevel::Error);
+			Acquire a(m_log, LogLevel::Error);
 			*m_log << L"ScripterManager: failed to start " << cmdLineStr
 			       << L" (error " << lastErr << L")" << std::endl;
 		}
@@ -559,7 +548,7 @@ bool ScripterManager::launchScripter(const wstringi &configName,
 		m_hMsgThread  = (HANDLE)_beginthreadex(NULL, 0, msgThread,  this, 0, &tid);
 
 		if (m_log) {
-			Acquire a(m_soLog, LogLevel::Info);
+			Acquire a(m_log, LogLevel::Info);
 			*m_log << L"ScripterManager: started " << cmdLineStr << std::endl;
 		}
 
@@ -602,7 +591,7 @@ void ScripterManager::execUserFunc(const wstringi &name,
 	if (m_ctrlStreambuf && m_ctrlStreambuf->wasBlocked()) {
 		m_ctrlStreambuf->clearBlocked();
 		if (m_log) {
-			Acquire a(m_soLog, LogLevel::Warn);
+			Acquire a(m_log, LogLevel::Warn);
 			*m_log << L"ScripterManager: ctrl pipe full; discarded "
 			          L"ExecUserFunc(" << name << L")" << std::endl;
 		}
@@ -627,7 +616,7 @@ void ScripterManager::runReader()
 	std::istream pipeStream(&rsb);
 	CmdStreamReader reader(pipeStream);
 
-	CmdProcessor processor(m_soLog, m_log);
+	CmdProcessor processor(m_log, m_log);
 	processor.onCommit([this](std::shared_ptr<Setting> s) {
 		// Hand the Setting over through the static single slot and notify with
 		// an empty payload.  If the notification is lost, or superseded by a
@@ -679,7 +668,10 @@ void ScripterManager::runMsgReader()
 		if (m_log) {
 			// Filtered again here: the scripter drops what it can, but a line
 			// written before it saw SetLogLevel is already on its way.
-			Acquire a(m_soLog, level);
+			Acquire a(m_log, level);
+			// Kept as it is, never folded: what the scripter says, the log
+			// lines of the user's own script among it, is shown line for line.
+			m_log->passThrough();
 			*m_log << L"[scripter] " << wline << std::endl;
 		}
 	}
