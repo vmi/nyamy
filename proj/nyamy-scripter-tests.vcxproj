@@ -123,6 +123,7 @@
     <ClCompile Include="..\layoutmanager.cpp" />
     <ClCompile Include="..\log_buffer.cpp" />
     <ClCompile Include="..\log_fold.cpp" />
+    <ClCompile Include="..\cmdline_vars.cpp" />
     <ClCompile Include="..\log_view.cpp" />
     <ClCompile Include="..\setting_builder.cpp" />
     <ClCompile Include="..\stringtool.cpp" />

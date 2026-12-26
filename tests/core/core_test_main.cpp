@@ -36,6 +36,7 @@ int main()
 	runLogBufferTests();
 	runLogViewTests();
 	runLogFoldTests();
+	runCmdLineVarsTests();
 
 	if (g_coreTestFailures == 0) {
 		printf("\nALL PASSED (%d checks)\n", coreTestCount());

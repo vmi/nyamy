@@ -97,7 +97,8 @@ swprintf_s(cmdVal,  L"%llu", (unsigned long long)(uintptr_t)hDataWrite);
 // HOME が未定義なら %USERPROFILE% 相当の値を補う)
 
 // nyamy.ini の cmdLine があれば ${...} を展開して使い、無ければ既定値
-cmdLineStr = L"\"" + NYamyPaths::root() + L"\\nyamy-scripter.exe\" dot.mayu.rb";
+// (buildScripterCmdLine()。パイプを作る前に組み立て、使えなければ起動しない)
+cmdLineStr = L"\"" + NYamyPaths::root() + L"\\nyamy-scripter.exe\" \"" + settingFile + L"\"";
 
 si.dwFlags    = STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK;
 si.hStdInput  = hNul;      // NUL (即 EOF)
@@ -155,11 +156,25 @@ public:
 
 ```ini
 [nyamy]
+; メニューの項目のファイル名欄が空のときに読み込む設定ファイル (省略時: dot.mayu.rb)
+defaultSettingFile=dot.mayu.rb
 ; scripter の起動コマンドライン全体 (実行ファイル + 引数)
-; 省略時: "${NYAMY_ROOT}\nyamy-scripter.exe" dot.mayu.rb
+; 省略時: "${NYAMY_ROOT}\nyamy-scripter.exe" "${__SETTING_FILE__}"
 ; ${VAR}: 環境変数展開 (未定義の変数は空に展開され、警告がログに出る)
-cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe dot.mayu.rb"
+; ${__NAME__}: 予約名。環境変数は参照しない
+; 両端の引用符の組は IniFile が取り除くので、中で " を使うなら全体を ' で囲む
+cmdLine='"${NYAMY_ROOT}\nyamy-scripter.exe" "${__SETTING_FILE__}"'
 ```
+
+展開は `cmdline_vars.cpp` の `buildScripterCmdLine()` で、1 パスで行う (置き換えた値をもう一度展開しない)。
+
+- `__` で始まって `__` で終わる名前は予約名で、間の文字を問わず環境変数を参照しない。大文字小文字を区別し、定義できるのは `__UPPER_SNAKE_CASE__` の形だけ。未定義の予約名は空に展開して警告する。
+- 定義されている予約名は `${__SETTING_FILE__}` だけ。値は、メニューの項目のファイル名欄 (Start の `configPath` と同じ値)、空なら `defaultSettingFile`、それも無ければ `dot.mayu.rb`。この値の中の `${VAR}` は先に環境変数で展開し、予約名は書けない (空にして警告)。
+- 値は自動では引用符で囲まない (利用者が囲んだときに二重にならないように)。値に `"` があればコマンドラインが壊れるので、scripter を起動せずエラーをログに出す。
+- `cmdLine` に `${__SETTING_FILE__}` が無ければファイル名欄は使われないので、欄に値があれば警告する (設定ファイル名を直接書いた古い `nyamy.ini`)。
+- `${HOME}` は環境ではなく、子の環境ブロックに載せるのと同じ値 (下記) に展開する。
+
+Start の `configPath` は、`nys_resolve_config_path(NULL, ...)` で設定ファイルを探させる自作のホスト向けに、そのまま渡している。
 
 nyamy は起動時に以下の 3 つを自身のプロセス環境に設定するので、scripter は
 通常の継承で受け取る (C API では `nys_paths_root()` / `_home()` / `_config()`)。

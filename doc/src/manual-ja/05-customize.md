@@ -727,7 +727,7 @@ NYamy は以下の 3 つのフォルダを使い分けます。それぞれ環�
 | `NYAMY_CONFIG` | `%LOCALAPPDATA%\NYamy\Config` | 自分用の設定ファイル、`nyamy.ini` |
 | `NYAMY_HOME` | `%LOCALAPPDATA%\NYamy` | 自分用のデータ。`Lib` サブフォルダは `.rb` ライブラリ置き場 |
 
-設定ファイルは `NYAMY_CONFIG`、`NYAMY_ROOT` の順に検索されます。<strong>カレントディレクトリは検索されません。</strong>自分用の設定ファイルは `%LOCALAPPDATA%\NYamy\Config` に置いてください。NYamy が読み込む設定ファイルは `dot.mayu.rb` ([`cmdLine`](#cmdline) で変更できます) なので、このフォルダに `dot.mayu.rb` を置けば、インストール先の `dot.mayu.rb` の代わりにそれが読み込まれます。
+設定ファイルは `NYAMY_CONFIG`、`NYAMY_ROOT` の順に検索されます。<strong>カレントディレクトリは検索されません。</strong>自分用の設定ファイルは `%LOCALAPPDATA%\NYamy\Config` に置いてください。NYamy が読み込む設定ファイルは、メニューの項目の[ファイル名](#menu-s)が空欄なら `dot.mayu.rb` ([`defaultSettingFile`](#cmdline) で変更できます) なので、このフォルダに `dot.mayu.rb` を置けば、インストール先の `dot.mayu.rb` の代わりにそれが読み込まれます。
 
 なお、`.mayu.rb` の `load` / `require` の検索順はこれとは少し異なります。詳しくは [`load` / `require`](#dsl_load) を参照してください。
 
@@ -736,12 +736,25 @@ NYamy は以下の 3 つのフォルダを使い分けます。それぞれ環�
 設定ファイルを読み込むのは、NYamy 本体が起動する `nyamy-scripter.exe` という別プロセスです。その起動コマンドラインは `nyamy.ini` の `cmdLine` で変更できます。
 
 ```ini
-cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe dot.mayu.rb"
+defaultSettingFile=dot.mayu.rb
+cmdLine='"${NYAMY_ROOT}\nyamy-scripter.exe" "${__SETTING_FILE__}"'
 ```
 
-以前のバージョンで作られた `nyamy.ini` では、この行の末尾が `.mayu.rb` になっています。設定フォルダに `.mayu.rb` が無いと「script not found」で設定が読み込まれないので、`dot.mayu.rb` に書き換えてください。
-
 実行ファイルから引数まで、コマンドライン**全体**を書きます。`${変数名}` の形で任意の環境変数を展開できます。未定義の変数は空文字列に展開され、ログに警告が出ます。`%変数名%` の形式は使えません。
+
+値の最初と最後が同じ引用符 (`"` か `'`) のときは、その組が取り除かれます。上の例のようにコマンドラインの中で `"` を使うときは、全体を `'` で囲んでください。
+
+`${__SETTING_FILE__}` は、読み込む設定ファイルに置き換わります。値は次の順に決まります。
+
+1. 選んでいるメニューの項目の[ファイル名](#menu-s)。`${変数名}` は展開した後の値になります
+2. ファイル名が空欄なら `defaultSettingFile` の値 (同じく環境変数を使えます)
+3. それも無ければ `dot.mayu.rb`
+
+`${__` と `__}` で囲んだ名前 (`${__SETTING_FILE__}` など) は NYamy が値を用意する予約名で、環境変数は参照されません。大文字小文字も区別されます。定義されていない予約名は空文字列に展開され、ログに警告が出ます。ファイル名欄と `defaultSettingFile` の中には予約名を書けません。
+
+置き換わる値は引用符で囲まれません。空白を含むパスに備えて、`cmdLine` の側で `"${__SETTING_FILE__}"` のように囲んでください。設定ファイル名に `"` が含まれていると、scripter は起動されず、ログにエラーが出ます。
+
+以前のバージョンで作られた `nyamy.ini` では、`cmdLine` の末尾に設定ファイル名 (`.mayu.rb` や `dot.mayu.rb`) が直接書かれています。この場合はメニューのファイル名欄が使われず、欄に値があるとログに警告が出ます。末尾が `.mayu.rb` のままだと、設定フォルダに `.mayu.rb` が無いときに「script not found」で設定が読み込まれません。上の例の 2 行に書き換えてください。`cmdLine` が無い場合は、上の例と同じコマンドラインで起動されます。
 
 指定できるオプションは次のとおりです。
 
@@ -754,7 +767,7 @@ cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe dot.mayu.rb"
 | `--version` | バージョンを表示する |
 
 ```ini
-cmdLine="${NYAMY_ROOT}\nyamy-scripter.exe -I ${HOME}\nyamy-lib -D MYFLAG dot.mayu.rb"
+cmdLine='"${NYAMY_ROOT}\nyamy-scripter.exe" -I "${HOME}\nyamy-lib" -D MYFLAG "${__SETTING_FILE__}"'
 ```
 
 `-I` に相対パスを指定するとエラーになります。カレントディレクトリを基準にしてしまうと、NYamy がどこから起動されたかで設定の内容が変わってしまうためです。`${NYAMY_HOME}` などを使って絶対パスで指定してください。
