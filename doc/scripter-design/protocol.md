@@ -41,8 +41,9 @@ swprintf_s(cmdVal,  L"%llu", (unsigned long long)(uintptr_t)hDataWrite);
 // NYS_CTRL=ctrlVal, NYS_CMD=cmdVal を先頭に持つ環境ブロックを構築 (既存 env をマージ)
 
 // コマンドライン (ハンドル引数なし)。nyamy.ini の cmdLine が空なら既定値、
-// 指定があれば ${...} を展開してそれを使う
-cmdLineStr = L"\"" + NYamyPaths::root() + L"\\nyamy-scripter.exe\" dot.mayu.rb";
+// 指定があれば ${...} を展開してそれを使う。${__SETTING_FILE__} は読み込む設定
+// ファイル (nyamy-integration.md の「nyamy.ini の cmdLine と環境変数」)
+cmdLineStr = L"\"" + NYamyPaths::root() + L"\\nyamy-scripter.exe\" \"" + settingFile + L"\"";
 
 // stdin=NUL, stdout+stderr=msgパイプ
 si.dwFlags    = STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK;
